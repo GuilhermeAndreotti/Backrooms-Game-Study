@@ -23,11 +23,16 @@ import { ChessGame, initialPosition, toFen, type Color, type Promotion } from ".
 import { EMPTY_POWER_CHESS, PowerChessGame, type PowerChessNetState } from "./src/shared/powerChess";
 
 const INITIAL_FEN = toFen(initialPosition());
-import { LOBBY_LEVEL, LEVEL_1, MAIN_LEVELS, FUN_LEVEL, SPACE_LEVEL, HOTEL_LEVEL, LEVEL_G, LIGHTS_OUT_LEVEL, OLD_TOWN_LEVEL, POOLROOMS_LEVEL, ELECTRICAL_ROOM_LEVEL, ABANDONED_OFFICE_LEVEL, ENDING_LEVELS, nextMainLevel } from "./src/game/levels/constants";
+import { LOBBY_LEVEL, LEVEL_1, MAIN_LEVELS, FUN_LEVEL, SPACE_LEVEL, HOTEL_LEVEL, LEVEL_G, LIGHTS_OUT_LEVEL, OLD_TOWN_LEVEL, POOLROOMS_LEVEL, ELECTRICAL_ROOM_LEVEL, ABANDONED_OFFICE_LEVEL, ENDING_LEVELS, DEEP_LEVEL, nextMainLevel } from "./src/game/levels/constants";
+import { DEEP_CELL, INSTRUMENTS, LADDER_SPOT, RADIO_SPOT, ROOM_FLOOR, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, VALVES, VALVE_Y } from "./src/game/levels/deepLayout";
 import { applyHotelAction, createHotelState, createHotelWorldState, parseHotelAction, type HotelState, type HotelWorldState } from "./src/shared/hotel";
 import { HOTEL_EXIT, hotelCenter } from "./src/game/levels/hotelLayout";
 import { POOL_LEVER_COUNT, POOL_ROOM_COUNT, POOL_VALVE_COUNT, POOL_VALVES_PER_ROOM, poolValveOrderForSeed } from "./src/game/poolroomsPuzzle";
 import { Leaderboard } from "./src/server/leaderboard";
+import { TraceStore } from "./src/server/traces";
+import { sanitizeTraceCause } from "./src/shared/traces";
+import { detourAfter, exitOptions, mainExitOf, pickExit, tallyExitVotes, type RouteState } from "./src/shared/route";
+import { emptyHabits, sanitizeHabits, type Habits } from "./src/shared/habits";
 
 // ---------------------------------------------------------------------------
 // Configuration (everything overridable from the environment / .env)
@@ -55,6 +60,8 @@ const TICK_MS = Math.max(20, Math.round(1000 / TICK_HZ));
 const MAX_MESSAGE_BYTES = 16 * 1024;
 /** Where the speedrun leaderboard is kept between restarts. */
 const LEADERBOARD_FILE = process.env.LEADERBOARD_FILE ?? path.join(process.cwd(), "data", "leaderboard.json");
+/** Where traces of earlier expeditions (deaths, per level) are kept across restarts. */
+const TRACES_FILE = process.env.TRACES_FILE ?? path.join(process.cwd(), "data", "traces.json");
 
 /** Silence a client that has not answered a ping within this window. */
 const HEARTBEAT_MS = 30_000;
@@ -92,6 +99,12 @@ interface PlayerState {
    */
   dead: boolean;
   exitReady: boolean;
+  /** The exit this explorer voted for while waiting at it (see src/shared/route.ts), or null. Always set together with exitReady. */
+  exitChoice: number | null;
+  /** Speaking on proximity voice right now: the entities can hear it (src/game/systems/noiseBus.ts). */
+  talking: boolean;
+  /** 0..1, reported by the client: what the world authority's director paces itself by. Cosmetic trust only. */
+  sanity: number;
   /**
    * Helmet face: 16x16 palette digits or an https image link (see src/utils/face.ts), or
    * "" for none. Sent with the join/roster messages only — stripped from the
@@ -157,6 +170,8 @@ function sanitizeFace(value: unknown): string {
 
 /** Bodies the lobby's SKIN cheat may hand out — every monster type plus the NPC looks; kept in sync with client-side MONSTER_SKIN_TYPES. */
 const MONSTER_SKIN_TYPES = new Set<string>([...ALL_ENTITY_TYPES, "OFFICE_WORKER", "PARTYGOER"]);
+
+const ALLOWED_MOVE_STATES = new Set(["idle", "walking", "running", "crouching"]);
 
 function sanitizeMonsterSkin(value: unknown): string {
   return typeof value === "string" && MONSTER_SKIN_TYPES.has(value) ? value : "";
@@ -231,11 +246,104 @@ interface Room {
    * the room is back in its lobby. `cheats`: the room had any unlocked.
    */
   run: { startedAt: number; cheats: boolean } | null;
+  /** Where the current level's ordinary exit leads while the group is on a secret detour (src/shared/route.ts). */
+  detourReturn: number | null;
+  /** How this group plays, learned by the world authority (src/shared/habits.ts). */
+  habits: Habits;
+  /** Last accepted "habits" frame (ms), to rate-limit them. */
+  habitsAt: number;
+  /** Levels 7 & 8's shared puzzle (see deepSnapshot). */
+  deep: DeepRoomState;
+  /** Levels 7 & 8: which half each explorer arrived in (assigned on entering the level). */
+  deepSides: Map<string, 7 | 8>;
+}
+
+interface DeepRoomState {
+  ladder: boolean;
+  valves: Set<number>;
+  sumpOpen: boolean;
+  radio: boolean;
+  /** When the room entered the level (ms): the tide's clock. */
+  startedAt: number;
+  /** Until when Tiny is lured by the rock instruments (ms). */
+  lureUntil: number;
+  /** Last instrument rung (ms), to rate-limit them. */
+  instrumentAt: number;
+}
+
+function freshDeep(): DeepRoomState {
+  return { ladder: false, valves: new Set(), sumpOpen: false, radio: false, startedAt: Date.now(), lureUntil: 0, instrumentAt: 0 };
+}
+
+/** How long a rung instrument keeps Tiny lured (ms). */
+const DEEP_LURE_MS = 25000;
+
+function deepSnapshot(room: Room) {
+  const now = Date.now();
+  const d = room.deep;
+  return {
+    type: "deep_state",
+    level: DEEP_LEVEL,
+    ladder: d.ladder,
+    valves: [...d.valves].sort((a, b) => a - b),
+    sumpOpen: d.sumpOpen,
+    radio: d.radio,
+    elapsed: (now - d.startedAt) / 1000,
+    lure: Math.max(0, (d.lureUntil - now) / 1000),
+  };
+}
+
+/**
+ * Splits the explorers between the ocean (7) and the caves (8), alternating in
+ * join order, so the group always arrives in both halves (alone: the ocean).
+ */
+function assignDeepSides(room: Room) {
+  room.deepSides.clear();
+  let i = 0;
+  room.players.forEach((p) => {
+    if (p.level === LOBBY_LEVEL && room.level !== LOBBY_LEVEL) return;
+    room.deepSides.set(p.id, i++ % 2 === 0 ? 7 : 8);
+  });
+}
+
+/** A late arrival on Levels 7 & 8 joins the half with fewer explorers. */
+function deepSideFor(room: Room, id: string): 7 | 8 {
+  const known = room.deepSides.get(id);
+  if (known) return known;
+  let seven = 0, eight = 0;
+  room.deepSides.forEach((side) => { if (side === 7) seven++; else eight++; });
+  const side: 7 | 8 = eight < seven ? 8 : 7;
+  room.deepSides.set(id, side);
+  return side;
+}
+
+/** Everyone's half, for a transition into Levels 7 & 8. */
+function deepSidesPayload(room: Room): Record<string, 7 | 8> | undefined {
+  if (room.level !== DEEP_LEVEL) return undefined;
+  return Object.fromEntries(room.deepSides);
+}
+
+/** Whether the player stands within `reach` m (and `yReach` m of height, when given) of a cell's centre. */
+function nearDeepCell(p: PlayerState, gx: number, gz: number, reach: number, y?: number, yReach = 4): boolean {
+  const x = (gx + 0.5) * DEEP_CELL, z = (gz + 0.5) * DEEP_CELL;
+  if (Math.hypot(p.x - x, p.z - z) > reach) return false;
+  return y === undefined || Math.abs(p.y - y) < yReach;
+}
+
+/** Called whenever the room enters Levels 7 & 8: a fresh puzzle and a fresh split. */
+function enterDeep(room: Room) {
+  room.deep = freshDeep();
+  assignDeepSides(room);
 }
 
 const rooms = new Map<string, Room>();
 const connections = new Map<WebSocket, Connection>();
 const leaderboard = new Leaderboard(LEADERBOARD_FILE);
+const traces = new TraceStore(TRACES_FILE);
+
+function routeOf(room: Room): RouteState {
+  return { detourReturn: room.detourReturn, secretRoutes: room.config.secretRoutes !== false };
+}
 
 /** What clients need to show the run clock (elapsed, not a timestamp: their clocks differ from ours). */
 function runInfo(room: Room) {
@@ -472,6 +580,8 @@ function sanitizeEntities(data: Record<string, unknown>) {
       k: typeof e.k === "number" && Number.isInteger(e.k) && e.k >= 0 && e.k < 8 ? e.k : 0,
       // Where a watcher (O Vigia) faces while standing: its sight cone, in radians. Optional.
       ...(typeof e.h === "number" && Number.isFinite(e.h) ? { h: Math.max(-Math.PI, Math.min(Math.PI, e.h)) } : {}),
+      // A swimmer's height (Levels 7 & 8's ocean). Optional, clamped to the level's water column.
+      ...(typeof e.y === "number" && Number.isFinite(e.y) ? { y: Math.max(-60, Math.min(20, e.y)) } : {}),
     });
   }
 
@@ -490,15 +600,17 @@ function sanitizeEntities(data: Record<string, unknown>) {
 function resetRoom(room: Room, action: DeathAction) {
   const scratch = action === "level_0";
   const toLobby = action === "lobby";
-  if (scratch) room.level = 0;
-  if (toLobby) { room.level = LOBBY_LEVEL; room.run = null; }
+  if (scratch) { room.level = 0; room.detourReturn = null; }
+  if (toLobby) { room.level = LOBBY_LEVEL; room.run = null; room.detourReturn = null; room.habits = emptyHabits(); }
   resetPoolroomsState(room);
   resetSharedLevelState(room);
   reviveAll(room);
   room.players.forEach((p) => { p.level = room.level; });
+  if (room.level === DEEP_LEVEL) enterDeep(room);
   refreshAuthority(room);
   broadcastToRoom(room, {
     type: "respawn",
+    deepSides: deepSidesPayload(room),
     level: room.level,
     seed: room.seed,
     scratch,
@@ -537,49 +649,54 @@ function tryAdvanceRoom(room: Room) {
   if (room.level === LOBBY_LEVEL) return;
   const onLevel = Array.from(room.players.values()).filter((p) => p.level === room.level);
   if (!onLevel.some((p) => p.exitReady)) return;
+  // Everyone still standing must have picked an exit: the first one there waits for the rest.
   if (onLevel.some((p) => !p.dead && !p.exitReady)) return;
 
-  const expected = nextMainLevel(room.level);
-  if (expected === null) return;
-  room.level = expected;
-  if (expected === HOTEL_LEVEL) {
+  // Most votes wins; a tie is a draw among the tied exits. Only exits still
+  // valid from here count (a vote can't outlive a config change).
+  const options = exitOptions(room.level, routeOf(room));
+  const tally = tallyExitVotes(onLevel.map((p) => (p.exitChoice !== null && options.includes(p.exitChoice) ? p.exitChoice : null)));
+  const chosen = pickExit(tally, Math.random);
+  if (chosen === null) return;
+  broadcastToRoom(room, {
+    type: "exit_vote_result",
+    from: room.level,
+    level: chosen,
+    votes: tally.votes,
+    tie: tally.leaders.length > 1 ? tally.leaders : null,
+  });
+
+  const from = room.level;
+  room.detourReturn = detourAfter(from, chosen);
+  room.level = chosen;
+  if (chosen === HOTEL_LEVEL) {
     room.hotel = createHotelState(room.hotel.epoch + 1);
     room.hotelWorld = createHotelWorldState(room.hotel.startedAt);
     room.hotelEntities = null;
   }
-  if (room.level === POOLROOMS_LEVEL) resetPoolroomsState(room);
-  // Explorers who took the Poolrooms' other door are in Level 94, the route's
-  // alternative ending: the transition leaves them where they are (and as they are).
-  const ahead = new Map<string, boolean>();
-  room.players.forEach((p) => { if (p.level === OLD_TOWN_LEVEL && room.level !== OLD_TOWN_LEVEL) ahead.set(p.id, p.dead); });
+  if (chosen === POOLROOMS_LEVEL) resetPoolroomsState(room);
   reviveAll(room);
+  if (chosen === DEEP_LEVEL) {
+    room.players.forEach((p) => { p.level = room.level; });
+    enterDeep(room);
+  }
+  // Explorers who went back to the lobby on their own rejoin the group here.
   room.players.forEach((p) => {
-    if (ahead.has(p.id)) {
-      p.dead = ahead.get(p.id)!;
-      return;
-    }
-    // Secret players may finish their detour independently. They join
-    // the main room once it reaches their convergence point. Players who
-    // went back to the lobby rejoin the group here.
-    if (p.level === LIGHTS_OUT_LEVEL || p.level === LEVEL_G) {
-      if (room.level >= 4) p.level = room.level;
-    } else {
-      p.level = room.level;
-    }
+    p.level = room.level;
     p.exitReady = false;
+    p.exitChoice = null;
     room.dirty.add(p.id);
   });
   refreshAuthority(room);
-  const transition = JSON.stringify({
+  broadcastToRoom(room, {
     type: "level_transition",
     level: room.level,
+    from,
     seed: room.seed,
-    convergence: room.level >= 4,
+    vote: true,
+    exits: exitOptions(room.level, routeOf(room)),
+    deepSides: deepSidesPayload(room),
     poolroomsState: room.level === POOLROOMS_LEVEL ? poolroomsSnapshot(room) : null,
-  });
-  room.connections.forEach((conn) => {
-    if (ahead.has(conn.player.id) || conn.ws.readyState !== WebSocket.OPEN) return;
-    conn.ws.send(transition);
   });
 }
 
@@ -756,10 +873,12 @@ function sweepSharedLevelState(room: Room) {
   if (!occupied.has(OLD_TOWN_LEVEL)) room.townFacts.clear();
   if (!occupied.has(LEVEL_1)) room.garageGateOpen = false;
   if (!occupied.has(ABANDONED_OFFICE_LEVEL)) room.megIds.clear();
+  if (!occupied.has(DEEP_LEVEL) && (room.deep.ladder || room.deep.sumpOpen || room.deep.radio || room.deep.valves.size)) room.deep = freshDeep();
   room.consumed.forEach((_ids, level) => { if (!occupied.has(level)) room.consumed.delete(level); });
 }
 
 function resetSharedLevelState(room: Room) {
+  room.deep = freshDeep();
   room.hotel = createHotelState(room.hotel.epoch + 1);
   room.hotelWorld = createHotelWorldState(room.hotel.startedAt);
   room.hotelEntities = null;
@@ -776,7 +895,7 @@ function reviveAll(room: Room) {
     if (c.player.dead) c.superGuard = { lastActivity: Date.now(), lastTick: Date.now() };
   });
   // Marked dirty so the next snapshot tells every client they're alive again.
-  room.players.forEach((p) => { p.dead = false; p.exitReady = false; room.dirty.add(p.id); });
+  room.players.forEach((p) => { p.dead = false; p.exitReady = false; p.exitChoice = null; room.dirty.add(p.id); });
 }
 
 function removeConnection(conn: Connection) {
@@ -890,6 +1009,11 @@ async function startServer() {
             powerChess: { seats: { w: "", b: "" }, game: null, rev: 0, games: 0 },
             poolLevers: new Set(),
             run: null,
+            detourReturn: null,
+            habits: emptyHabits(),
+            habitsAt: 0,
+            deep: freshDeep(),
+            deepSides: new Map(),
           };
           rooms.set(roomKey, room);
           console.log(`Created new room "${roomKey}" with seed ${seed}`);
@@ -929,6 +1053,9 @@ async function startServer() {
           suitColor: sanitizeSuitColor(data.suitColor),
           dead: false,
           exitReady: false,
+          exitChoice: null,
+          talking: false,
+          sanity: 1,
           face: sanitizeFace(data.face),
           outfit: sanitizeOutfit(data.outfit),
           lookAt: 0,
@@ -958,6 +1085,9 @@ async function startServer() {
           players: Array.from(room.players.values()).filter((p) => p.id !== playerId),
           authority: computeAuthority(room),
           run: runInfo(room),
+          habits: room.habits,
+          exits: room.level === LOBBY_LEVEL ? [] : exitOptions(room.level, routeOf(room)),
+          deepSide: room.level === DEEP_LEVEL ? deepSideFor(room, playerId) : undefined,
         });
 
         // 2. Announce to the rest of the room.
@@ -1017,14 +1147,9 @@ async function startServer() {
         // then never becomes a lobby again (start_game refused) and teammates
         // in the lobby stop seeing them. Drop them whole (stale position too).
         const frameLevel = finiteNumber(data.level, p.level);
-        // A local secret entrance is the only movement frame allowed to change levels.
-        // In particular, queued Lights Out frames must not undo Hotel -> 6 -> Poolrooms.
-        const enteringSecret = room.config.secretRoutes !== false && (
-          p.level === LEVEL_1 && frameLevel === LIGHTS_OUT_LEVEL ||
-          p.level === ABANDONED_OFFICE_LEVEL && frameLevel === LEVEL_G ||
-          (p.level === POOLROOMS_LEVEL || p.level === SPACE_LEVEL) && frameLevel === OLD_TOWN_LEVEL
-        );
-        if (frameLevel !== p.level && !enteringSecret) return;
+        // Levels only ever change server-side (votes, resets, the lobby): a
+        // frame from any other level is a leftover from before the move.
+        if (frameLevel !== p.level) return;
         if (room.level === LOBBY_LEVEL
           ? frameLevel !== LOBBY_LEVEL // the whole room is in the lobby: any other level is a leftover (even a private one)
           : (p.level === LOBBY_LEVEL) !== (frameLevel === LOBBY_LEVEL)) return;
@@ -1034,13 +1159,9 @@ async function startServer() {
         p.yaw = finiteNumber(data.yaw, p.yaw);
         p.pitch = finiteNumber(data.pitch, p.pitch);
         p.flashlight = typeof data.flashlight === "boolean" ? data.flashlight : p.flashlight;
-        p.state = typeof data.state === "string" ? data.state.slice(0, 16) : p.state;
-        const requestedPlayerLevel = finiteNumber(data.level, p.level);
-        const isPrivateLevel = requestedPlayerLevel === LIGHTS_OUT_LEVEL || requestedPlayerLevel === LEVEL_G || requestedPlayerLevel === OLD_TOWN_LEVEL;
-        const isAllowedMainLevel = (MAIN_LEVELS as readonly number[]).includes(requestedPlayerLevel) || requestedPlayerLevel === LOBBY_LEVEL;
-        if (Number.isInteger(requestedPlayerLevel) && (isPrivateLevel || (isAllowedMainLevel && requestedPlayerLevel === room.level))) {
-          p.level = requestedPlayerLevel;
-        }
+        p.state = typeof data.state === "string" && ALLOWED_MOVE_STATES.has(data.state) ? data.state : p.state;
+        p.talking = data.talking === true;
+        p.sanity = Math.max(0, Math.min(1, finiteNumber(data.sanity, p.sanity)));
         if (data.monsterSkin !== undefined) p.monsterSkin = sanitizeMonsterSkin(data.monsterSkin);
 
         // Queued instead of relayed immediately: see the room tick below.
@@ -1417,68 +1538,33 @@ async function startServer() {
       // transition. The room advances only when every living explorer on the
       // current main route is ready.
       if (type === "level_transition_request") {
-        const requestedLevel = data.level;
-        if (typeof requestedLevel !== "number" || !Number.isFinite(requestedLevel)) return;
-        if (conn.player.dead || conn.player.exitReady) return;
-        let requested = Math.floor(requestedLevel);
-        // Lights Out's private detour (from Level 1) and its main-route visit have different exits.
-        if (conn.player.level === LIGHTS_OUT_LEVEL) requested = room.level === LIGHTS_OUT_LEVEL ? FUN_LEVEL : ELECTRICAL_ROOM_LEVEL;
-        if (conn.player.level === HOTEL_LEVEL) {
+        const p = conn.player;
+        if (p.dead || p.exitReady || room.level === LOBBY_LEVEL || p.level !== room.level) return;
+        const options = exitOptions(room.level, routeOf(room));
+        // "main" (or a bare request) is the level's ordinary exit, wherever the route says it leads;
+        // a number must be one of this level's exits (a secret door, when the room allows them).
+        const main = mainExitOf(room.level, routeOf(room));
+        const requested = data.exit === "main" || data.level === undefined ? main
+          : typeof data.level === "number" && Number.isInteger(data.level) ? data.level : null;
+        if (requested === null || !options.includes(requested)) return;
+        if (requested === main && room.level === HOTEL_LEVEL) {
           const end = hotelCenter(HOTEL_EXIT.gx, HOTEL_EXIT.gz);
-          if (!room.hotel.exitOpen || Math.hypot(conn.player.x - end.x, conn.player.z - end.z) > 6) return;
-        }
-        if (data.secret === true && room.config.secretRoutes === false) return;
-
-        // Escaping Lights Out takes the whole room to Electrical Room. Unlike
-        // Level G, this is a shared route rather than a private convergence.
-        if (conn.player.level === LIGHTS_OUT_LEVEL && requested === ELECTRICAL_ROOM_LEVEL && room.level !== LIGHTS_OUT_LEVEL) {
-          if (room.level !== LEVEL_1 && room.level !== 2) {
-            conn.player.level = ELECTRICAL_ROOM_LEVEL;
-            conn.player.exitReady = false;
-            room.dirty.add(conn.player.id);
-            send(ws, { type: "level_transition", level: ELECTRICAL_ROOM_LEVEL, seed: room.seed, secret: true });
-            refreshAuthority(room);
-            return;
-          }
-          room.level = ELECTRICAL_ROOM_LEVEL;
-          reviveAll(room);
-          room.players.forEach((p) => {
-            p.level = ELECTRICAL_ROOM_LEVEL;
-            p.exitReady = false;
-            room.dirty.add(p.id);
-          });
-          refreshAuthority(room);
-          broadcastToRoom(room, { type: "level_transition", level: ELECTRICAL_ROOM_LEVEL, seed: room.seed, secret: true });
-          return;
+          if (!room.hotel.exitOpen || Math.hypot(p.x - end.x, p.z - end.z) > 6) return;
         }
 
-        // Level G remains a private route that converges at Abandoned Office.
-        if (conn.player.level === LEVEL_G && requested === ABANDONED_OFFICE_LEVEL && data.secret === true) {
-          conn.player.level = ABANDONED_OFFICE_LEVEL;
-          conn.player.exitReady = false;
-          room.dirty.add(conn.player.id);
-          send(conn.ws, { type: "level_transition", level: ABANDONED_OFFICE_LEVEL, seed: room.seed, secret: true });
-          refreshAuthority(room);
-          return;
-        }
-
-        // (The Poolrooms used to end the route here; its exit now leads on to Level 79.)
-        const expected = nextMainLevel(room.level);
-        if (!expected || requested !== expected) return;
-        if (conn.player.level !== room.level) return;
-        if (requested === POOLROOMS_LEVEL) resetPoolroomsState(room);
-
-        conn.player.exitReady = true;
-        room.dirty.add(conn.player.id);
-        const participants = Array.from(room.players.values()).filter((p) =>
-          !p.dead && p.level === room.level && !p.exitReady
-        );
+        p.exitReady = true;
+        p.exitChoice = requested;
+        room.dirty.add(p.id);
+        const onLevel = Array.from(room.players.values()).filter((q) => q.level === room.level);
+        const tally = tallyExitVotes(onLevel.map((q) => q.exitChoice));
         broadcastToRoom(room, {
           type: "exit_progress",
-          id: conn.player.id,
+          id: p.id,
           level: room.level,
-          ready: Array.from(room.players.values()).filter((p) => p.level === room.level && p.exitReady).length,
-          required: participants.length + 1,
+          choice: requested,
+          ready: onLevel.filter((q) => q.exitReady).length,
+          required: onLevel.filter((q) => !q.dead || q.exitReady).length,
+          votes: tally.votes,
         });
         tryAdvanceRoom(room);
         return;
@@ -1496,13 +1582,15 @@ async function startServer() {
         if (data.completed === true && ENDING_LEVELS.includes(p.level) && !p.dead) finishRun(room);
         p.level = LOBBY_LEVEL;
         p.dead = false;
-        p.exitReady = false;
+        p.exitReady = false; p.exitChoice = null;
         room.dirty.add(p.id);
         send(conn.ws, { type: "return_to_lobby", level: LOBBY_LEVEL, seed: room.seed, solo: true });
         room.connections.forEach((c) => { if (c !== conn) send(c.ws, { type: "player_to_lobby", id: p.id }); });
         if (!Array.from(room.players.values()).some((q) => q.level !== LOBBY_LEVEL)) {
           room.level = LOBBY_LEVEL;
           room.run = null;
+          room.detourReturn = null;
+          room.habits = emptyHabits();
           reviveAll(room);
         } else {
           checkAllDead(room);
@@ -1517,14 +1605,17 @@ async function startServer() {
       if (type === "start_game") {
         if (room.level !== LOBBY_LEVEL || room.hostId !== conn.player.id) return;
         const requestedLevel = data.level === undefined ? 0 : data.level;
-        if (typeof requestedLevel !== "number" || !Number.isInteger(requestedLevel) || requestedLevel < 0 || (requestedLevel > OLD_TOWN_LEVEL && requestedLevel !== FUN_LEVEL && requestedLevel !== SPACE_LEVEL && requestedLevel !== HOTEL_LEVEL) || requestedLevel === LOBBY_LEVEL) return;
+        if (typeof requestedLevel !== "number" || !Number.isInteger(requestedLevel) || requestedLevel < 0 || (requestedLevel > OLD_TOWN_LEVEL && requestedLevel !== FUN_LEVEL && requestedLevel !== SPACE_LEVEL && requestedLevel !== HOTEL_LEVEL && requestedLevel !== DEEP_LEVEL) || requestedLevel === LOBBY_LEVEL) return;
         room.level = requestedLevel;
         // Only a full expedition (the lobby -> Level 0 -> ... -> Level 79) is timed.
         room.run = requestedLevel === 0 ? { startedAt: Date.now(), cheats: room.cheats.size > 0 } : null;
+        room.detourReturn = null;
+        room.habits = emptyHabits();
         resetSharedLevelState(room);
         resetPoolroomsState(room);
         reviveAll(room);
         room.players.forEach((p) => { p.level = requestedLevel; });
+        if (requestedLevel === DEEP_LEVEL) enterDeep(room);
         refreshAuthority(room);
         broadcastToRoom(room, {
           type: "level_transition",
@@ -1533,6 +1624,8 @@ async function startServer() {
           start: true,
           poolroomsState: requestedLevel === POOLROOMS_LEVEL ? poolroomsSnapshot(room) : null,
           run: runInfo(room),
+          exits: exitOptions(requestedLevel, routeOf(room)),
+          deepSides: deepSidesPayload(room),
         });
         return;
       }
@@ -1606,12 +1699,81 @@ async function startServer() {
       }
 
       // --- death / spectating ---------------------------------------------------
+      // --- Levels 7 & 8 ---------------------------------------------------------
+      if (type === "deep_sync") {
+        if (conn.player.level !== DEEP_LEVEL || data.level !== DEEP_LEVEL) return;
+        send(ws, deepSnapshot(room));
+        return;
+      }
+
+      // One step of the shared puzzle. Idempotent, and only from someone alive,
+      // on the level and standing at the fixture (positions are the shared plan).
+      if (type === "deep_action") {
+        const p = conn.player;
+        if (p.level !== DEEP_LEVEL || data.level !== DEEP_LEVEL || p.dead || p.exitReady) return;
+        const action = data.action;
+        const index = typeof data.index === "number" && Number.isInteger(data.index) ? data.index : -1;
+        const d = room.deep;
+        const now = Date.now();
+        if (action === "ladder") {
+          if (!nearDeepCell(p, LADDER_SPOT.gx, LADDER_SPOT.gz, 4.5) || p.y < ROOM_FLOOR) return;
+          d.ladder = true;
+        } else if (action === "valve") {
+          const v = VALVES[index];
+          if (!v || !nearDeepCell(p, v[0], v[1], 5.5, VALVE_Y, 4.5)) return;
+          d.valves.add(index);
+        } else if (action === "sump") {
+          const atSea = nearDeepCell(p, SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 5, SUMP_WHEEL_SEA.y + 1, 4.5);
+          const atCave = nearDeepCell(p, SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 4.5);
+          if (!atSea && !atCave) return;
+          d.sumpOpen = true;
+        } else if (action === "instrument") {
+          const ins = INSTRUMENTS[index];
+          if (!ins || !nearDeepCell(p, ins.gx, ins.gz, 4.5) || now - d.instrumentAt < 1500) return;
+          d.instrumentAt = now;
+          d.lureUntil = now + DEEP_LURE_MS;
+          broadcastToLevel(room, DEEP_LEVEL, { type: "deep_event", level: DEEP_LEVEL, kind: "instrument", index });
+        } else if (action === "radio") {
+          if (!nearDeepCell(p, RADIO_SPOT.gx, RADIO_SPOT.gz, 4)) return;
+          d.radio = true;
+        } else {
+          return;
+        }
+        broadcastToLevel(room, DEEP_LEVEL, deepSnapshot(room));
+        return;
+      }
+
+      // The world authority's learned profile of how the group plays. Only the
+      // current authority of the room's level may update it; relayed to all.
+      if (type === "habits") {
+        const now = Date.now();
+        if (now - room.habitsAt < 2000) return;
+        if (computeAuthority(room)[String(room.level)] !== conn.player.id) return;
+        room.habitsAt = now;
+        room.habits = sanitizeHabits(data.habits, room.habits);
+        broadcastToRoom(room, { type: "habits", habits: room.habits }, conn);
+        return;
+      }
+
+      // A client finished loading a level: hand it a few traces of earlier expeditions there.
+      if (type === "traces_request") {
+        const level = conn.player.level;
+        if (level === LOBBY_LEVEL || data.level !== level) return;
+        const names = new Set(Array.from(room.players.values()).map((q) => q.name));
+        send(conn.ws, { type: "traces", level, traces: traces.pick(level, names, room.seed + level * 7919) });
+        return;
+      }
+
       if (type === "died") {
         if (conn.player.dead) return;
         conn.player.dead = true;
         room.dirty.add(conn.player.id);
-        const cause = data.cause === "caught" || data.cause === "fall" ? data.cause : "sanity";
+        const cause = sanitizeTraceCause(data.cause);
         broadcastToRoom(room, { type: "player_died", id: conn.player.id, cause });
+        // Left behind for later expeditions (the lobby isn't a place anyone dies for real).
+        if (conn.player.level !== LOBBY_LEVEL) {
+          traces.add({ level: conn.player.level, x: conn.player.x, z: conn.player.z, name: conn.player.name, cause, at: Date.now() });
+        }
         refreshAuthority(room);
         checkAllDead(room);
         tryAdvanceRoom(room);
@@ -1752,8 +1914,8 @@ async function startServer() {
       });
       if (guards.length || room.hadSuperGuards) broadcastToRoom(room, { type: "super_guards", guards });
       room.hadSuperGuards = guards.length > 0;
-      // Players change level via their movement updates (e.g. the solo
-      // secret-level detour), so authority is re-checked every tick.
+      // Deaths, exit votes and disconnects all move who may simulate a level,
+      // so authority is re-checked every tick.
       refreshAuthority(room);
       sweepSharedLevelState(room);
       if (room.dirty.size === 0) return;
@@ -1863,6 +2025,7 @@ async function startServer() {
     clearInterval(tick);
     clearInterval(heartbeat);
     leaderboard.flush();
+    traces.flush();
     connections.forEach((conn) => conn.ws.close(1012, "server restarting"));
     wss.close();
     server.close(() => process.exit(0));

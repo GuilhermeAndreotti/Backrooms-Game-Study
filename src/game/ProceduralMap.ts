@@ -10,7 +10,11 @@ import { DynamicLightSource } from "./LightPool";
 import { QualityProfile, getQualityProfile } from "./Quality";
 import { NoiseBus } from "./systems/noiseBus";
 import { VisitTracker } from "./systems/visitTracker";
-import { contentLevelFor, FUN_CONTENT_LEVEL, OLD_TOWN_CONTENT_LEVEL, SPACE_LEVEL } from "./levels/constants";
+import type { WorldDynamics } from "./systems/dynamics";
+import { contentLevelFor, DEEP_LEVEL, FUN_CONTENT_LEVEL, OLD_TOWN_CONTENT_LEVEL, SPACE_LEVEL } from "./levels/constants";
+import { CAVE_EXIT, DEEP_GRID, SPAWN_7, SPAWN_8, SUMP_GATE, forEachDeepCell } from "./levels/deepLayout";
+import { DeepWorld } from "./levels/deepWorld";
+import { POOL_TERRAIN, deepTerrain, terrainFloor, type VerticalTerrain } from "./levels/verticalTerrain";
 import { SpaceWorld } from "./levels/spaceWorld";
 import { HOTEL_LEVEL } from "./levels/constants";
 import { HOTEL_GRID, HOTEL_RECTS, HOTEL_SPAWN, hotelFloorAt } from "./levels/hotelLayout";
@@ -127,6 +131,7 @@ export function gridSizeForLevel(level: number): number {
   if (level === 4) return 18; // Level G: a small office, on purpose
   if (level === SPACE_LEVEL) return SPACE_GRID; // Level 79: a hand-laid station
   if (level === OLD_TOWN_CONTENT_LEVEL) return TOWN_GRID; // Level 94: a town, its hills and a castle
+  if (level === DEEP_LEVEL) return DEEP_GRID; // Levels 7 & 8: the ocean and the caves (levels/deepLayout.ts)
   if (level === LOBBY_LEVEL) return 16; // the room lobby: small, open-air
   if (level === 7) return POOL_GRID; // the Poolrooms: Part 1's halls, then Parts 2 and 3 (levels/poolLayout.ts)
   if (level === 3 || level === 8 || level === 9) return 48;
@@ -379,11 +384,8 @@ export class ProceduralMap {
   public floorHeight: number[][] = [];
 
   // --- Level 1: secret "Lights Out" entrance ------------------------------
-  /** Cells with no fluorescent/emergency fixtures spawned — the secret corridor. */
+  /** Cells with no fluorescent/emergency fixtures spawned (dark dead ends). */
   public forcedDarkCells = new Set<string>();
-  /** Dead-end trigger cell at the end of the dark corridor; -1 if not Level 1. */
-  public secretGridX = -1;
-  public secretGridZ = -1;
   /** The Electrical Room's way out: a nook in its north wall with a door to Level 94's town. -1 if none. */
   public townExitX = -1;
   /** The Level 94 door's daylight view and swinging leaf (opened when the Poolrooms drain). */
@@ -441,6 +443,19 @@ export class ProceduralMap {
   public readonly verticalTerrain: boolean;
   /** Water deeper than this is swum, not waded. */
   public readonly swimDepth = SWIM_DEPTH;
+  /**
+   * Real heights (floors, water, roofs, stairs, ladders): the Poolrooms' Parts
+   * 2–3 and Levels 7 & 8 (levels/verticalTerrain.ts); null on flat levels.
+   */
+  public readonly terrain: VerticalTerrain | null;
+  /** Levels 7 & 8: the whole level's geometry (levels/deepWorld.ts); null elsewhere. */
+  public deep: DeepWorld | null = null;
+  /** Levels 7 & 8: someone let the entrance room's rope ladder down (room state). */
+  public deepLadderDown = false;
+  /** Levels 7 & 8: the sump's gate is open (room state). */
+  public deepSumpOpen = false;
+  /** Levels 7 & 8: which half this explorer arrives in (from the server; picks the spawn). */
+  public deepSide: 7 | 8 = 7;
   /** The shutter on the Poolrooms' exit landing has been rolled up (local: whoever reached it). */
   public poolExitOpen = false;
   private poolValveMeshes = new Map<number, THREE.Group>();
@@ -448,6 +463,8 @@ export class ProceduralMap {
   public noiseBus: NoiseBus | null = null;
   /** Set by GameEngine right after construction — O Ceifador's route-memory. Not owned/populated here. */
   public visitTracker: VisitTracker | null = null;
+  /** Set by GameEngine: this level's anomalies, the group's learned habits and the director's pace (systems/dynamics.ts). */
+  public dynamics: WorldDynamics | null = null;
   /** Door-adjacent cells and corridor ends where the Finger King can lie in wait. */
   public ambushCells: [number, number][] = [];
   /** Door frames between sectors: the cell and the axis you walk through it on. */
@@ -464,7 +481,7 @@ export class ProceduralMap {
   /** Each panel's glow, so switching it on can turn it green. */
   private level3SwitchLights: DynamicLightSource[] = [];
   public level3GateOpen = false;
-  /** Cells under the low service passage; players must crouch to cross them. */
+  /** Cells of the clean white service passage before the barred exit (kept clear of decor; full height, no crouching). */
   public level3LowCorridor = new Set<string>();
   public level3GateX = -1;
   public level3GateZ = -1;
@@ -562,6 +579,17 @@ export class ProceduralMap {
   /** Centre of the pit shaft under a world point (for the fall to drift into). */
   public pitCenterAt(x: number, z: number): [number, number] {
     return [(Math.floor(x / this.cellSize) + 0.5) * this.cellSize, (Math.floor(z / this.cellSize) + 0.5) * this.cellSize];
+  }
+
+  /**
+   * A one-cell-wide passage (walls on both sides along one axis). Loose props
+   * are never dropped into one: two of them (a shelf and a chair, say) could
+   * seal it, and a single passage can be the only way to half the map — Level
+   * 0's side mazes were cut off from their exit that way on some seeds.
+   */
+  private isNarrowPassage(gx: number, gz: number): boolean {
+    const solid = (x: number, z: number) => this.grid[x]?.[z] === undefined || this.grid[x][z] === CellType.SOLID;
+    return (solid(gx - 1, gz) && solid(gx + 1, gz)) || (solid(gx, gz - 1) && solid(gx, gz + 1));
   }
 
   /** Cells monsters may walk into: not walls, and not Level G's exit while it's locked. */
@@ -669,13 +697,15 @@ export class ProceduralMap {
     this.floorHeight = Array.from({ length: gs }, () => new Array(gs).fill(0));
 
     this.prng = new SeededRandom(seed);
-    this.verticalTerrain = this.level === 7;
+    this.terrain = this.level === 7 ? POOL_TERRAIN : this.level === DEEP_LEVEL ? deepTerrain(() => this.deepLadderDown) : null;
+    this.verticalTerrain = this.terrain !== null;
     this.initMaterials();
     if (this.level === HOTEL_LEVEL) this.hotel = this.createHotelWorld();
     if (this.level === FUN_CONTENT_LEVEL) this.fun = this.createFunWorld();
     if (this.level === SPACE_LEVEL) this.space = this.createSpaceWorld();
     if (this.level === 7) this.pool = this.createPoolWorld();
     if (this.level === OLD_TOWN_CONTENT_LEVEL) this.town = this.createTownWorld();
+    if (this.level === DEEP_LEVEL) this.deep = this.createDeepWorld();
     this.generateGrid();
     this.findExitPath();
     this.applyWeathering();
@@ -1035,6 +1065,7 @@ export class ProceduralMap {
       ctx.fillRect(0, 0, 16, 16);
     }
     const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace; // warm-tinted, not a mask
     return texture;
   }
 
@@ -1589,6 +1620,11 @@ export class ProceduralMap {
     this.exitGridX = this.gridSize - 3;
     this.exitGridZ = this.gridSize - 3;
 
+    if (this.level === DEEP_LEVEL) {
+      this.carveDeep();
+      return;
+    }
+
     if (this.level === 2) {
       // LEVEL 2: Pipe Dreams - Tense linear escape runway S-shape tunnel
       // Let's carve a continuous, winding S-shaped corridor of width 3 cells.
@@ -1645,9 +1681,6 @@ export class ProceduralMap {
     } else if (this.level === 1) {
       // LEVEL 1: the three-storey parking garage (see levels/garageLayout.ts).
       this.carveGarage();
-
-      // Secret entrance to "Lights Out", dug into a service core, somewhere different every seed.
-      this.carveLevel1SecretCorridor();
 
     } else if (this.level === 4) {
       this.carveLevelG();
@@ -1716,7 +1749,9 @@ export class ProceduralMap {
       roomWall(25, 42, 32, 42, 29, 42);
        // Seal the final room into a one-cell-wide approach. This prevents a
       // player from walking around the final gate through the open room.
-      for (let x = 40; x <= 45; x++) for (let z = 41; z <= 45; z++) this.grid[x][z] = CellType.SOLID;
+      // The rest of that room (z 37-40) had no way in at all once sealed: fill it
+      // too, so nothing (lights, decor, a monster) is ever placed in a dead pocket.
+      for (let x = 40; x <= 45; x++) for (let z = 37; z <= 45; z++) this.grid[x][z] = CellType.SOLID;
       corridor(40, 42, 43, 42); corridor(44, 42, 44, 44);
       // The panels mount beside the new structural walls instead of sharing a
       // cell with a free-standing black divider.
@@ -1727,7 +1762,7 @@ export class ProceduralMap {
         { gx: 24, gz: 21, axis: "x", length: 2.7 },
         { gx: 10, gz: 40, axis: "z", length: 2.3 },
       ];
-      // A cramped final service crawlspace leading to the barred exit.
+      // A clean final service passage leading to the barred exit.
       for (let x = 40; x <= 43; x++) this.level3LowCorridor.add(`${x},42`);
       for (let z = 42; z <= 44; z++) this.level3LowCorridor.add(`44,${z}`);
 
@@ -2095,71 +2130,7 @@ export class ProceduralMap {
   }
 
   // Helper method to carve a side maze of winding alleys
-  /**
-   * Level 1's secret entrance to "Lights Out": a single-wide, unlit dead-end
-   * corridor tunnelled into solid rock off some walkable cell of sectors 1/2.
-   * Where it opens is drawn from the seed, so it moves every run yet is the
-   * same for everyone in the room (every client builds the same grid).
-   *
-   * Each step must stay fully enclosed — the cell dug, both cells beside it
-   * and the cell beyond it are all solid — so the tunnel never breaks into
-   * another area and always ends in a true dead end, where the trigger sits.
-   * The sector dividers and ramps are off limits (a tunnel through a divider
-   * would be a shortcut between storeys).
-   */
-  private carveLevel1SecretCorridor() {
-    const gs = this.gridSize;
-    const MIN_LEN = 5;
-    const MAX_LEN = 10;
-    const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-    const diggable = (x: number, z: number) =>
-      x >= 2 && x < gs - 2 && z >= 2 && z < gs - 2 &&
-      x < this.level1Sector3X && x !== this.level1Sector2X &&
-      this.grid[x][z] === CellType.SOLID;
-    const solidOrEdge = (x: number, z: number) =>
-      x < 0 || z < 0 || x >= gs || z >= gs || this.grid[x][z] === CellType.SOLID;
-
-    /** How many cells can be dug from (sx, sz) heading (dx, dz), up to MAX_LEN. */
-    const reach = (sx: number, sz: number, dx: number, dz: number) => {
-      let len = 0;
-      for (let step = 1; step <= MAX_LEN; step++) {
-        const x = sx + dx * step, z = sz + dz * step;
-        if (!diggable(x, z)) break;
-        if (!solidOrEdge(x + dz, z + dx) || !solidOrEdge(x - dz, z - dx)) break; // sides
-        if (!solidOrEdge(x + dx, z + dz)) break; // beyond
-        len = step;
-      }
-      return len;
-    };
-
-    const options: { x: number; z: number; dx: number; dz: number; len: number }[] = [];
-    for (let x = 2; x < this.level1Sector3X; x++) {
-      for (let z = 2; z < gs - 2; z++) {
-        if (this.grid[x][z] === CellType.SOLID || this.rampCells.has(`${x},${z}`)) continue;
-        if (x < 5 && z < 5) continue; // not right at spawn
-        for (const [dx, dz] of dirs) {
-          const len = reach(x, z, dx, dz);
-          if (len >= MIN_LEN) options.push({ x, z, dx, dz, len });
-        }
-      }
-    }
-    if (options.length === 0) return; // no room anywhere: this seed has no secret
-
-    const rng = new SeededRandom(this.seed * 31 + 6006);
-    const pick = options[Math.floor(rng.next() * options.length)];
-    const len = MIN_LEN + Math.floor(rng.next() * (pick.len - MIN_LEN + 1));
-    const floorY = this.floorHeight[pick.x][pick.z];
-
-    for (let step = 1; step <= len; step++) {
-      const x = pick.x + pick.dx * step, z = pick.z + pick.dz * step;
-      this.grid[x][z] = CellType.CORRIDOR;
-      this.floorHeight[x][z] = floorY;
-      this.forcedDarkCells.add(`${x},${z}`);
-    }
-    this.secretGridX = pick.x + pick.dx * len;
-    this.secretGridZ = pick.z + pick.dz * len;
-  }
 
   /** Whether a world position has reached the Poolrooms' Level 94 door (the far end of its nook; once the landing's shutter is up). */
   public atTownExitDoor(x: number, z: number): boolean {
@@ -2457,8 +2428,8 @@ export class ProceduralMap {
    * Part 3's drowned corridors, where it walks the hall on their roof.
    */
   public standHeightAt(worldX: number, worldZ: number): number {
-    if (this.level === 7) {
-      const deck = poolCellAt(Math.floor(worldX / this.cellSize), Math.floor(worldZ / this.cellSize))?.deck;
+    if (this.terrain) {
+      const deck = this.terrain.cellAt(Math.floor(worldX / this.cellSize), Math.floor(worldZ / this.cellSize))?.deck;
       if (deck !== undefined) return deck;
     }
     return this.getFloorHeightAt(worldX, worldZ);
@@ -2634,6 +2605,31 @@ export class ProceduralMap {
         }
       }
     }
+
+    // 8. The partitions and clearings can wall off a pocket nobody can enter
+    //    (31 cells on some seeds). Fill those in, so no note, bottle or monster
+    //    is ever placed somewhere unreachable. Consumes no randomness.
+    this.sealUnreachablePockets();
+  }
+
+  /** Turns every open cell the spawn can't reach (4-connected through open cells) into wall. */
+  private sealUnreachablePockets() {
+    const gs = this.gridSize;
+    const seen = new Uint8Array(gs * gs);
+    const stack: [number, number][] = [[this.spawnGridX, this.spawnGridZ]];
+    seen[this.spawnGridX * gs + this.spawnGridZ] = 1;
+    while (stack.length) {
+      const [x, z] = stack.pop()!;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, nz = z + dz;
+        if (nx < 0 || nz < 0 || nx >= gs || nz >= gs || seen[nx * gs + nz] || this.grid[nx][nz] === CellType.SOLID) continue;
+        seen[nx * gs + nz] = 1;
+        stack.push([nx, nz]);
+      }
+    }
+    for (let x = 0; x < gs; x++) for (let z = 0; z < gs; z++) {
+      if (!seen[x * gs + z] && this.grid[x][z] !== CellType.SOLID) this.grid[x][z] = CellType.SOLID;
+    }
   }
 
   /** Level FUN: the hand-authored floor plan of funLayout.ts (walls come from where the plan has no cell). */
@@ -2742,6 +2738,44 @@ export class ProceduralMap {
     this.spawnGridZ = TOWN_SPAWN.gz;
     this.exitGridX = 0;
     this.exitGridZ = 0;
+  }
+
+  /** Levels 7 & 8: the hand-laid plan of deepLayout.ts. Water cells are WATER_ROOM; the rest is floor. */
+  private carveDeep() {
+    forEachDeepCell((gx, gz, cell) => {
+      const wet = cell.kind === "sea" || cell.kind === "tunnel" || cell.kind === "pool" || cell.kind === "gallery" || cell.kind === "stairs";
+      this.grid[gx][gz] = wet ? CellType.WATER_ROOM : cell.kind === "hive" || cell.kind === "camp" ? CellType.ROOM_LARGE : CellType.CORRIDOR;
+    });
+    const spawn = this.deepSide === 8 ? SPAWN_8 : SPAWN_7;
+    this.spawnGridX = spawn.gx;
+    this.spawnGridZ = spawn.gz;
+    // The caves' way out is an exit cell; the ocean's (the trapdoor) is the director's.
+    this.exitGridX = CAVE_EXIT.gx;
+    this.exitGridZ = CAVE_EXIT.gz;
+  }
+
+  /** Levels 7 & 8 pick their spawn by half; the server says which (set before the player spawns). */
+  public setDeepSide(side: 7 | 8) {
+    this.deepSide = side;
+    if (this.level !== DEEP_LEVEL) return;
+    const spawn = side === 8 ? SPAWN_8 : SPAWN_7;
+    this.spawnGridX = spawn.gx;
+    this.spawnGridZ = spawn.gz;
+  }
+
+  private createDeepWorld(): DeepWorld {
+    this.decorKit ??= {
+      geo: (key, build) => this.sharedGeo(key, build),
+      mat: (key, build) => this.sharedMat(key, build),
+      wallTile: this.wallMaterial,
+      track: (texture) => { this.sharedTextures.push(texture); },
+    };
+    return new DeepWorld({
+      kit: this.decorKit,
+      seed: this.seed,
+      registerLight: (gx, gz, x, y, z, color, intensity, distance, decay) => this.registerLight(gx, gz, x, y, z, color, intensity, distance, decay),
+      addObstacle: (gx, gz, x, z, radius) => this.addObstacle(gx, gz, x, z, radius),
+    });
   }
 
   private createTownWorld(): TownWorld {
@@ -3322,9 +3356,9 @@ export class ProceduralMap {
     if (gx < 0 || gz < 0 || gx >= this.gridSize || gz >= this.gridSize) return 0;
     // Level 94's valley rolls between the hills (flat in town and in the castle).
     if (this.town) return townGroundHeight(worldX, worldZ);
-    if (this.level === 7) {
-      const cell = poolCellAt(gx, gz);
-      if (cell) return cell.stair ? poolStairHeight(cell, gx, gz, worldX, worldZ) : cell.floor;
+    if (this.terrain) {
+      const cell = this.terrain.cellAt(gx, gz);
+      if (cell) return terrainFloor(this.terrain, cell, gx, gz, worldX, worldZ);
     }
     // Flooded pool cells are sunken: wading in is a step down, leaving is a step up.
     const pool = this.grid[gx][gz] === CellType.WATER_ROOM ? POOL_FLOOR_Y : 0;
@@ -3336,7 +3370,7 @@ export class ProceduralMap {
 
   /** Whether a world position is standing in a flooded pool cell. */
   public isWaterAt(worldX: number, worldZ: number): boolean {
-    if (this.level === 7) return this.waterSurfaceAt(worldX, worldZ) !== null;
+    if (this.terrain) return this.waterSurfaceAt(worldX, worldZ) !== null;
     const gx = Math.floor(worldX / this.cellSize);
     const gz = Math.floor(worldZ / this.cellSize);
     return this.grid[gx]?.[gz] === CellType.WATER_ROOM;
@@ -3347,17 +3381,18 @@ export class ProceduralMap {
     const gx = Math.floor(worldX / this.cellSize);
     const gz = Math.floor(worldZ / this.cellSize);
     if (this.grid[gx]?.[gz] !== CellType.WATER_ROOM) return null;
-    if (this.level !== 7) return WATER_SURFACE_Y;
-    const cell = poolCellAt(gx, gz);
+    if (!this.terrain) return WATER_SURFACE_Y;
+    const cell = this.terrain.cellAt(gx, gz);
     if (cell) return cell.water;
+    if (this.level !== 7) return null;
     if (this.poolroomsSolved) return null;
     return this.poolSurface;
   }
 
   /** Underside of a roof dipping into the water over a position (Infinity: open above). */
   public ceilingAt(worldX: number, worldZ: number): number {
-    if (this.level !== 7) return Infinity;
-    return poolCellAt(Math.floor(worldX / this.cellSize), Math.floor(worldZ / this.cellSize))?.ceil ?? Infinity;
+    if (!this.terrain) return Infinity;
+    return this.terrain.cellAt(Math.floor(worldX / this.cellSize), Math.floor(worldZ / this.cellSize))?.ceil ?? Infinity;
   }
 
   /**
@@ -3367,18 +3402,19 @@ export class ProceduralMap {
    * explorers (the Vigia's corridors). Parts 2/3 only; false elsewhere.
    */
   public blocksBody(x: number, z: number, radius: number, maxFootY: number, headY: number): boolean {
-    if (!this.verticalTerrain) return false;
+    const terrain = this.terrain;
+    if (!terrain) return false;
     const cs = this.cellSize;
     for (let gx = Math.floor((x - radius) / cs); gx <= Math.floor((x + radius) / cs); gx++) {
       for (let gz = Math.floor((z - radius) / cs); gz <= Math.floor((z + radius) / cs); gz++) {
-        const cell = poolCellAt(gx, gz);
+        const cell = terrain.cellAt(gx, gz);
         if (!cell) continue;
         let top = cell.floor;
         if (cell.stair) {
           // A stair's height where you'd meet it: your position clamped into its cell.
           const cx = Math.max(gx * cs + 0.01, Math.min((gx + 1) * cs - 0.01, x));
           const cz = Math.max(gz * cs + 0.01, Math.min((gz + 1) * cs - 0.01, z));
-          top = poolStairHeight(cell, gx, gz, cx, cz);
+          top = terrain.stairHeight(cell, gx, gz, cx, cz);
         }
         if (top > maxFootY) return true;
         if (cell.ceil < headY) return true;
@@ -3613,6 +3649,8 @@ export class ProceduralMap {
         // Level FUN's doors: a shut one fills its whole cell.
         if (this.fun && this.fun.isGateClosed(gx, gz)) return true;
         if (this.hotel?.blocksMovement(gx, gz)) return true;
+        // Levels 7 & 8: the sump's gate stays shut until a wheel opens it.
+        if (this.deep && !this.deepSumpOpen && gx === SUMP_GATE.gx && gz === SUMP_GATE.gz) return true;
         // Level 94's gates likewise (the barricade, the portcullis, the King's door).
         if (this.town && this.town.isBlocked(gx, gz)) return true;
         if (this.level === 8 && !this.level3GateOpen && gx === this.level3GateX && gz === this.level3GateZ) {
@@ -4276,7 +4314,8 @@ export class ProceduralMap {
     // The Poolrooms' Parts 2 and 3 likewise (see levels/poolWorld.ts).
     if (this.pool && cellType !== CellType.SOLID && poolCellAt(gx, gz)) return this.pool.createCell(gx, gz);
     // Level 94 is built whole, not per cell (see levels/townWorld.ts): its cells stay empty.
-    if (this.town) return group;
+    // Levels 7 & 8 likewise (levels/deepWorld.ts).
+    if (this.town || this.deep) return group;
 
     if (cellType === CellType.SOLID) {
       // Solid cells are wall blocks. We construct walls outward towards neighbors
@@ -4465,11 +4504,6 @@ export class ProceduralMap {
         gate.position.set(this.level3GateX * this.cellSize + 0.08, 0, (this.level3GateZ + 0.5) * this.cellSize);
         group.add(gate);
         this.level3GateMesh = gate;
-      }
-      if (this.level3LowCorridor.has(`${gx},${gz}`)) {
-        const lowHeader = new THREE.Mesh(this.sharedGeo("level3_low_header", () => new THREE.BoxGeometry(hSize, 0.35, 0.18)), this.wallMaterial);
-        lowHeader.position.set(posX, 1.42, posZ - hSize / 2);
-        group.add(lowHeader);
       }
       // The last stretch before the wooden door reads as a clean white
       // corridor, breaking from the grimy brick halls behind it.
@@ -5438,7 +5472,7 @@ export class ProceduralMap {
             gridZ: gz,
           });
         }
-      } else if (this.level !== 3 && this.level !== 8 && this.level !== 9 && !(this.garage && (garageKeepClear(this.garage, gx, gz) || garageFloorAt(gx) === 1)) && propRng.next() < (this.level === 1 ? 0.075 : 0.22)) {
+      } else if (this.level !== 3 && this.level !== 8 && this.level !== 9 && !(this.garage && (garageKeepClear(this.garage, gx, gz) || garageFloorAt(gx) === 1)) && !this.isNarrowPassage(gx, gz) && propRng.next() < (this.level === 1 ? 0.075 : 0.22)) {
         const propRoll = propRng.next();
         
         if (this.level === 1) {
@@ -7412,6 +7446,8 @@ export class ProceduralMap {
     this.space = null;
     this.hotel = null;
     this.town = null;
+    this.deep?.dispose();
+    this.deep = null;
     this.lastCulledX = -9999;
     this.lastCulledZ = -9999;
     this.visibleCellKeys.clear();

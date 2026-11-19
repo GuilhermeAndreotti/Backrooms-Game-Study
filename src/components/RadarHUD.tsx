@@ -450,6 +450,25 @@ const RadarHUDComponent: React.FC<RadarHUDProps> = ({
         });
       }
 
+      // 6.1 Phantom contacts: low-sanity hallucinations, local to this explorer
+      // (see systems/hallucinations.ts). Drawn exactly like a generic anomaly.
+      for (const ph of engine.radarPhantoms ?? []) {
+        const rx = ph.x - px, rz = ph.z - pz;
+        if (Math.hypot(rx, rz) >= maxRange) continue;
+        const pulse = Math.abs(Math.sin(Date.now() * 0.012));
+        ctx.fillStyle = `rgba(239, 68, 68, ${0.45 + pulse * 0.55})`;
+        ctx.strokeStyle = "#f87171";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(rx * scale, rz * scale, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f87171";
+        ctx.font = "bold 7px Courier New, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(t("radar.anomaly"), rx * scale, rz * scale - 9);
+      }
+
       // 6.2 Draw Wandering Stalker Entities (High Danger Anomalies)
       if (engine.entities && engine.entities.length > 0) {
         engine.entities.forEach(entity => {
@@ -478,12 +497,12 @@ const RadarHUDComponent: React.FC<RadarHUDProps> = ({
               case "DULLER":
                 colorFill = `rgba(37, 99, 235, ${0.20 + pulse * 0.35})`; // blue-cyan ghostly
                 colorStroke = "#60a5fa";
-                label = "DULLER (FALHA)";
+                label = t("radar.duller");
                 break;
               case "HOUND":
                 colorFill = `rgba(249, 115, 22, ${0.45 + pulse * 0.55})`; // orange Hound canine
                 colorStroke = "#fb923c";
-                label = "HOUND (REGISTRO)";
+                label = t("radar.hound");
                 break;
               case "CLUMP":
                 colorFill = `rgba(236, 72, 153, ${0.45 + pulse * 0.55})`; // pink Clump cluster
@@ -498,7 +517,7 @@ const RadarHUDComponent: React.FC<RadarHUDProps> = ({
               case "WRETCH":
                 colorFill = `rgba(185, 28, 28, ${0.50 + pulse * 0.50})`; // deep blood red
                 colorStroke = "#ef4444";
-                label = "WRETCH (PERIGO)";
+                label = t("radar.wretch");
                 break;
               case "ECO":
                 colorFill = `rgba(34, 211, 238, ${0.40 + pulse * 0.55})`; // cyan, sound ripple

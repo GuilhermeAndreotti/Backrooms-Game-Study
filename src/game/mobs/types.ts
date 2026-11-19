@@ -180,6 +180,8 @@ export interface MobSenseCtx {
   noiseBus: NoiseBus | null;
   /** O Ceifador's route-memory. Null until GameEngine wires it onto the map (always populated once the game is running). */
   visitTracker: VisitTracker | null;
+  /** The explorer's eye height (world Y), where it matters (Levels 7 & 8's depth bands). */
+  playerY?: number;
 }
 
 export interface MobSenseResult {

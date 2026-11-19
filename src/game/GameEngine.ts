@@ -32,6 +32,13 @@ import { LightPool } from "./LightPool";
 import { NoiseBus, footstepLoudness } from "./systems/noiseBus";
 import { VisitTracker } from "./systems/visitTracker";
 import { LEVEL_DEFS } from "./levels/registry";
+import { createWorldDynamics } from "./systems/dynamics";
+import { TensionDirector, type DirectorEntity } from "./systems/director";
+import { Hallucinations, type RadarPhantom } from "./systems/hallucinations";
+import { TraceMarkers } from "./systems/traceMarkers";
+import { rollAnomalies, type Anomaly } from "../shared/anomalies";
+import { accumulateHabits, dominantHabit, emptyHabits, sanitizeHabits, type Habits } from "../shared/habits";
+import { sanitizeTrace, type Trace } from "../shared/traces";
 import {
   ABANDONED_OFFICE_LEVEL,
   ELECTRICAL_ROOM_LEVEL,
@@ -41,12 +48,15 @@ import {
   OLD_TOWN_LEVEL,
   POOLROOMS_LEVEL,
   SPACE_LEVEL,
+  DEEP_LEVEL,
 } from "./levels/constants";
 import { POOL_LEVER_COUNT, POOL_VALVE_COUNT } from "./poolroomsPuzzle";
 import { POOL_LEVERS } from "./levels/poolLayout";
 import { FunDirector } from "./levels/funDirector";
 import { SpaceDirector, type SpaceTerminalView } from "./levels/spaceDirector";
 import { PoolDirector } from "./levels/poolDirector";
+import { DeepDirector, type DeepAction, type DeepState } from "./levels/deepDirector";
+import { NEST_LEASH, TWILIGHT_BOTTOM, deepCellAt, DEEP_CELL } from "./levels/deepLayout";
 import { VIGIA_POSE, VIGIA_WELL_REACH, vigiaReachesHeight } from "./mobs/vigiaBrain";
 import { TownDirector, type TownDialogueChoice, type TownDialogueView } from "./levels/townDirector";
 import { HotelDirector, type HotelObserver, type HotelPanel } from "./levels/hotelDirector";
@@ -419,6 +429,20 @@ export class GameEngine {
   private noiseBus = new NoiseBus();
   /** O Ceifador's route-memory: which cells the group keeps re-visiting. Authority-local, never replicated. */
   private visitTracker = new VisitTracker();
+  /** This level's anomalies, the group's learned habits and the director's pace (systems/dynamics.ts). */
+  private dynamics = createWorldDynamics();
+  /** Pacing brain; only runs on the level's world authority (systems/director.ts). */
+  private director = new TensionDirector();
+  private hallucinations!: Hallucinations;
+  private traceMarkers!: TraceMarkers;
+  /** The room's seed, for seed-derived per-level rules (anomalies). */
+  private worldSeed = 0;
+  private habitsSendTimer = 0;
+  private voiceNoiseTimer = 0;
+  /** Counts down to telling the explorer about this level's anomalies (after the loading screen). */
+  private anomalyNoticeTimer = -1;
+  /** The habit last announced as "learned", so it's only said once per level. */
+  private announcedHabit: keyof Habits | null = null;
 
   // Quality / adaptive resolution
   public qualityLevel: QualityLevel;
@@ -1042,6 +1066,9 @@ export class GameEngine {
     this.map = new ProceduralMap(seed, this.level, this.quality);
     this.map.noiseBus = this.noiseBus;
     this.map.visitTracker = this.visitTracker;
+    this.map.dynamics = this.dynamics;
+    this.map.setDeepSide(this.deepSide);
+    this.beginLevelDynamics(seed, this.level);
 
     // Fixed pool of real point lights shared by every lamp in the level.
     this.lightPool = new LightPool(this.scene, this.quality.lightBudget, this.quality.lightRange);
@@ -1065,6 +1092,7 @@ export class GameEngine {
     this.setupFun();
     this.setupSpace();
     this.setupPool();
+    this.setupDeep();
     this.setupTown();
     this.setupHotel();
     this.requestLevelSync();
@@ -1104,6 +1132,7 @@ export class GameEngine {
       const def12 = LEVEL_DEFS[SPACE_LEVEL];
       if (def12.spawn.kind === "static") this.spawnStaticRoster(def12.spawn.roster, 4);
     }
+    if (this.level === DEEP_LEVEL) this.spawnDeepEntities();
     if (this.level === OLD_TOWN_LEVEL) this.spawnTownKing();
     if (this.level === HOTEL_LEVEL) this.spawnHotelEntities();
 
@@ -1118,6 +1147,224 @@ export class GameEngine {
   public async precreateMap(onProgress?: (p: number) => void): Promise<void> {
     if (this.map) {
       await this.map.precreateAllCellsAsync(this.scene, onProgress);
+    }
+    this.onLevelReady();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Run-to-run dynamics: anomalies, the director, learned habits, hallucinations
+  // and traces of earlier expeditions (src/game/systems/*, src/shared/*).
+  // ---------------------------------------------------------------------------
+
+  /** Fresh per-level state: this level's seed-rolled anomalies, a reset director. Habits carry over (they're the group's). */
+  private beginLevelDynamics(seed: number, level: number) {
+    this.worldSeed = seed;
+    this.dynamics.anomalies = rollAnomalies(seed, level);
+    this.dynamics.pace = 1;
+    this.noiseBus.gain = this.dynamics.anomalies.noise;
+    this.director.reset(this.dynamics.anomalies.restless);
+    this.announcedHabit = null;
+    this.anomalyNoticeTimer = -1;
+    this.ensureDynamicsHelpers();
+    this.hallucinations.clear();
+    this.traceMarkers.clear();
+  }
+
+  private ensureDynamicsHelpers() {
+    if (!this.hallucinations) {
+      this.hallucinations = new Hallucinations({
+        scene: this.scene,
+        camera: this.camera,
+        player: () => ({
+          x: this.player?.position.x ?? 0,
+          z: this.player?.position.z ?? 0,
+          floorY: this.map && this.player ? this.map.getFloorHeightAt(this.player.position.x, this.player.position.z) : 0,
+        }),
+        teammates: () => {
+          const out: { id: string; name: string; build: () => THREE.Group }[] = [];
+          this.remoteStates.forEach((r, id) => {
+            if (r.dead || (r.level ?? this.level) !== this.level) return;
+            out.push({ id, name: r.name, build: () => this.createHazmatExplorer(r.name, r.suitColor, r.face, r.monsterSkin, r.outfit && sanitizeOutfit(r.outfit)) });
+          });
+          return out;
+        },
+        walkable: (x, z) => !!this.map && this.map.isWalkableForEntities(Math.floor(x / this.map.cellSize), Math.floor(z / this.map.cellSize)),
+        sightClear: (ax, az, bx, bz) => this.gridSightClear(ax, az, bx, bz),
+        dispose: (group) => this.disposeExplorerGroup(group),
+        footsteps: (pan) => this.audio.playFalseFootsteps(pan),
+        whisper: (pan) => this.audio.playHotelSound("whisper", pan, 0.5),
+      });
+    }
+    if (!this.traceMarkers) {
+      this.traceMarkers = new TraceMarkers({
+        scene: this.scene,
+        grid: () => ({ cellSize: this.map?.cellSize ?? 1, gridSize: this.map?.gridSize ?? 1 }),
+        walkable: (gx, gz) => !!this.map && this.map.isWalkableForEntities(gx, gz),
+        floorAt: (x, z) => this.map?.getFloorHeightAt(x, z) ?? 0,
+        notify: (text) => this.onHUDNotification?.(text),
+      });
+    }
+  }
+
+  /** The level finished loading: announce its anomalies shortly, and ask for traces of earlier expeditions. */
+  private onLevelReady() {
+    if (this.level === LOBBY_LEVEL) return;
+    this.anomalyNoticeTimer = this.dynamics.anomalies.list.length > 0 ? 3.5 : -1;
+    this.sendToServer({ type: "traces_request", level: this.level });
+  }
+
+  private anomalyText(a: Anomaly): string {
+    switch (a.kind) {
+      // The radar label without its "(…)" tag: "HOUND (REGISTRO)" -> "HOUND".
+      case "senseSwap": return t("anomaly.senseSwap", { mob: t(MOB_DEFS[a.mob].radar.labelKey as MessageKey).replace(/\s*\(.*\)\s*$/, ""), sense: t(`anomaly.sense.${a.perception}` as MessageKey) });
+      case "swift": return t("anomaly.swift");
+      case "echo": return t("anomaly.echo");
+      case "bleed": return t("anomaly.bleed");
+      case "restless": return t("anomaly.restless");
+    }
+  }
+
+  /** The learned profile from the server (relayed from whoever simulated last). */
+  public applyHabits(raw: unknown) {
+    this.dynamics.habits = sanitizeHabits(raw, this.dynamics.habits ?? emptyHabits());
+  }
+
+  /** Traces of earlier expeditions on `level`, from the server. */
+  public applyTraces(level: unknown, raw: unknown) {
+    if (typeof level !== "number" || !Array.isArray(raw)) return;
+    this.ensureDynamicsHelpers();
+    const list = raw.map(sanitizeTrace).filter((tr): tr is Trace => !!tr);
+    this.traceMarkers.apply(level, this.level, list);
+  }
+
+  /** Phantom contacts for the radar (low-sanity hallucinations; local only). */
+  public get radarPhantoms(): RadarPhantom[] {
+    return this.hallucinations?.phantoms ?? [];
+  }
+
+  /** Cheap grid line-of-sight: no SOLID cell between two world points (sampled every ~0.4 m). */
+  private gridSightClear(ax: number, az: number, bx: number, bz: number): boolean {
+    if (!this.map) return false;
+    const cs = this.map.cellSize;
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.4));
+    for (let i = 1; i < steps; i++) {
+      const f = i / steps;
+      const gx = Math.floor((ax + (bx - ax) * f) / cs), gz = Math.floor((az + (bz - az) * f) / cs);
+      const cell = this.map.grid[gx]?.[gz];
+      if (cell === undefined || cell === CellType.SOLID) return false;
+    }
+    return true;
+  }
+
+  /** Cells monsters can walk to from the explorers' spawn (grid flood fill, cached per map). */
+  private reachableCells: { map: ProceduralMap; cells: Uint8Array } | null = null;
+
+  private monsterReachable(gx: number, gz: number): boolean {
+    const map = this.map;
+    if (!map) return false;
+    if (!this.reachableCells || this.reachableCells.map !== map) {
+      const n = map.gridSize;
+      const cells = new Uint8Array(n * n);
+      const stack: [number, number][] = [[map.spawnGridX, map.spawnGridZ]];
+      cells[map.spawnGridX * n + map.spawnGridZ] = 1;
+      while (stack.length) {
+        const [x, z] = stack.pop()!;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx, nz = z + dz;
+          if (nx < 0 || nz < 0 || nx >= n || nz >= n || cells[nx * n + nz]) continue;
+          if (map.grid[nx][nz] === CellType.SOLID) continue;
+          cells[nx * n + nz] = 1;
+          stack.push([nx, nz]);
+        }
+      }
+      this.reachableCells = { map, cells };
+    }
+    return this.reachableCells.cells[gx * map.gridSize + gz] === 1;
+  }
+
+  /** Where the director may drop a monster on this level, or null when it only paces (no pushes). */
+  private directorAllowCell(): ((gx: number, gz: number) => boolean) | null {
+    const map = this.map;
+    if (!map) return null;
+    switch (this.level) {
+      // Level 1's monsters keep to the garage's ground floor.
+      case 1: return (gx, gz) => gx < map.level1Sector2X && map.isWalkableForEntities(gx, gz) && this.monsterReachable(gx, gz);
+      case ELECTRICAL_ROOM_LEVEL:
+      case SPACE_LEVEL: return (gx, gz) => map.isWalkableForEntities(gx, gz) && this.monsterReachable(gx, gz);
+      // Already all-out chases: the director only gives breathers there.
+      case 2:
+      case LIGHTS_OUT_LEVEL: return () => false;
+      default: return null;
+    }
+  }
+
+  /**
+   * Authority-only, once per frame: learn the group's habits, make voices
+   * audible to the entities and let the director pace the level.
+   */
+  private updateWorldDynamics(delta: number, aiTargets: AiTarget[]) {
+    if (!this.map || aiTargets.length === 0) return;
+    // 1. Habits: the share of explorers doing each thing right now.
+    const n = aiTargets.length;
+    const talking = (id: string) => id === "local" ? this.voip.isSpeaking : !!this.remoteStates.get(id)?.talking;
+    const sample: Habits = { run: 0, crouch: 0, light: 0, hide: 0, talk: 0 };
+    for (const tg of aiTargets) {
+      if (tg.state === "running") sample.run += 1 / n;
+      if (tg.crouched) sample.crouch += 1 / n;
+      if (tg.flashlight) sample.light += 1 / n;
+      if (tg.hidden) sample.hide += 1 / n;
+      if (talking(tg.id)) sample.talk += 1 / n;
+    }
+    if (this.level !== LOBBY_LEVEL) accumulateHabits(this.dynamics.habits, sample, delta);
+    this.habitsSendTimer += delta;
+    if (this.habitsSendTimer >= 5) {
+      this.habitsSendTimer = 0;
+      if (this.level !== LOBBY_LEVEL) this.sendToServer({ type: "habits", habits: this.dynamics.habits });
+    }
+
+    // 2. Voices carry: whoever talks on proximity voice makes noise where they stand.
+    this.voiceNoiseTimer += delta;
+    if (this.voiceNoiseTimer >= 0.35) {
+      this.voiceNoiseTimer = 0;
+      for (const tg of aiTargets) if (talking(tg.id)) this.noiseBus.emit(tg.x, tg.z, 0.55, "voice", this.totalPlayTime);
+    }
+
+    // 3. The director.
+    const allow = this.directorAllowCell();
+    if (!allow) { this.dynamics.pace = 1; return; }
+    const targets = aiTargets.map((tg) => ({ x: tg.x, z: tg.z, sanity: tg.id === "local" ? this.sanity : this.remoteStates.get(tg.id)?.sanity ?? 1 }));
+    const entities: DirectorEntity[] = this.entities.map((e) => ({
+      x: e.mesh.position.x, z: e.mesh.position.z, chasing: e.chasingNow,
+      teleport: (gx: number, gz: number) => e.teleportTo(gx, gz),
+    }));
+    const map = this.map;
+    this.director.update(delta, this.dynamics, targets, entities, {
+      cellSize: map.cellSize, gridSize: map.gridSize, allowCell: allow,
+      sightClear: (ax, az, bx, bz) => this.gridSightClear(ax, az, bx, bz),
+    }, this.visitTracker);
+  }
+
+  /** Every client, once per frame: hallucinations, traces, and the anomaly/habit notices. */
+  private updateLocalDynamics(delta: number) {
+    if (!this.player || !this.map) return;
+    this.ensureDynamicsHelpers();
+    const embodied = !this.isDead && !this.isWaitingForTransition && this.level !== LOBBY_LEVEL && !this.cheatLife;
+    this.hallucinations.update(delta, this.sanity, embodied);
+    this.voip.setDistortion(this.hallucinations.voiceDistortion);
+    this.traceMarkers.update(this.player.position.x, this.player.position.z);
+
+    if (this.anomalyNoticeTimer > 0) {
+      this.anomalyNoticeTimer -= delta;
+      if (this.anomalyNoticeTimer <= 0) {
+        const lines = this.dynamics.anomalies.list.map((a) => this.anomalyText(a));
+        this.onHUDNotification?.(`${t("anomaly.header")} ${lines.join(" · ")}`);
+      }
+    }
+    // Once per level: the entities have picked up on how the group plays.
+    const habit = dominantHabit(this.dynamics.habits);
+    if (habit && habit !== this.announcedHabit && habit !== "hide" && this.level !== LOBBY_LEVEL && this.entities.length > 0 && this.anomalyNoticeTimer <= 0) {
+      this.announcedHabit = habit;
+      this.onHUDNotification?.(t(`habit.${habit}` as MessageKey));
     }
   }
 
@@ -1253,13 +1500,6 @@ export class GameEngine {
           && this.map.isOverPit(this.player.position.x, this.player.position.z, 0.15)) {
           this.startPitFall();
         }
-        if (this.level === ELECTRICAL_ROOM_LEVEL && this.map) {
-          const gx = Math.floor(this.player.position.x / this.map.cellSize);
-          const gz = Math.floor(this.player.position.z / this.map.cellSize);
-          if (this.map.level3LowCorridor.has(`${gx},${gz}`) && this.player.position.y > CROUCHED_EYE_HEIGHT + 0.18) {
-            this.onHUDNotification?.(t("eng.level3Crouch"));
-          }
-        }
       }
       this.updateLobby(delta);
       this.updateOfficeWorkers(delta);
@@ -1267,6 +1507,7 @@ export class GameEngine {
       this.updateFun(delta);
       this.updateSpace(delta);
       this.updatePool(delta);
+      this.updateDeep(delta);
       this.updateTown(delta);
       this.hotelDirector?.update(delta);
       if (this.hotelDirector) {
@@ -1459,7 +1700,9 @@ export class GameEngine {
         for (const tgt of aiTargets) {
           this.visitTracker.visit(tgt.id, Math.floor(tgt.x / cs), Math.floor(tgt.z / cs));
         }
+        this.updateWorldDynamics(delta, aiTargets);
       }
+      this.updateLocalDynamics(delta);
 
       // Level G: closets, the Finger King's aggression/ambushes, its taps and
       // the final alarm. Runs before the AI so hidden explorers are marked.
@@ -1495,6 +1738,7 @@ export class GameEngine {
                   ? pickVigiaTarget(aiTargets, entity, this.map)
                   : nearestTarget(aiTargets, entity.mesh.position.x, entity.mesh.position.z);
             entity.targetHidden = target.hidden;
+            entity.targetY = target.y;
 
             // Entities far from everyone are simulated at a reduced rate: their
             // AI still runs, just not 60 times a second for something invisible.
@@ -1507,7 +1751,8 @@ export class GameEngine {
             // Billboard towards *our* camera, not the explorer it's hunting.
             // O Alien faces where it walks: its facing is its sight cone; a Deathmoth flies nose first. Level 94's
             // cartoons and their King turn like characters, not billboards.
-            if (entity.type !== EntityType.BELLMAN && entity.type !== EntityType.DEATHMOTH && entity.type !== EntityType.ALIEN && entity.type !== EntityType.ANIMATION && entity.type !== EntityType.TOWN_KING && !entity.vigiaPart) {
+            if (entity.type !== EntityType.BELLMAN && entity.type !== EntityType.DEATHMOTH && entity.type !== EntityType.ALIEN && entity.type !== EntityType.ANIMATION && entity.type !== EntityType.TOWN_KING && !entity.vigiaPart
+              && entity.type !== EntityType.TINY && entity.type !== EntityType.THING && entity.type !== EntityType.WRANGLER && entity.type !== EntityType.ARACHNID) {
               entity.mesh.lookAt(px, entity.mesh.position.y, pz);
             }
           } else {
@@ -1528,7 +1773,10 @@ export class GameEngine {
           // In the Poolrooms the Vigia's arms reach so far up and down, and no further.
           const heightOk = entity.type !== EntityType.VIGIA || !this.map.verticalTerrain
             || vigiaReachesHeight(this.map.standHeightAt(entity.mesh.position.x, entity.mesh.position.z), this.player.position.y);
-          if (canBeCaught && !caught && !this.cheatLife && heightOk && (!this.hotelDirector || this.hotelDirector.canCatch(entity)) && dx * dx + dz * dz < reach * reach) {
+          // Levels 7 & 8: a swimmer only reaches you in its own band of water, and only at its depth;
+          // nothing in the caves reaches you while you swim.
+          const deepOk = !this.deepDirector || this.deepCanCatch(entity);
+          if (canBeCaught && !caught && !this.cheatLife && heightOk && deepOk && (!this.hotelDirector || this.hotelDirector.canCatch(entity)) && dx * dx + dz * dz < reach * reach) {
             caught = true;
             caughtBy = entity;
             console.warn(`[GameEngine] Explorer CAUGHT by ${entity.type}! Reseting state...`);
@@ -1645,17 +1893,6 @@ export class GameEngine {
         if (this.sanity <= 0) this.die("sanity");
       }
 
-      // Level 1's secret entrance: walk to the dead end of the unlit side
-      // corridor and the "Lights Out" transition fires — purely local (not a
-      // room-wide level_transition_request), since it's an optional solo detour.
-      if (embodied && this.level === 1 && this.map && this.map.secretGridX >= 0 && this.onSecretLevelFound) {
-        const pgX = Math.floor(this.player.position.x / this.map.cellSize);
-        const pgZ = Math.floor(this.player.position.z / this.map.cellSize);
-        if (pgX === this.map.secretGridX && pgZ === this.map.secretGridZ) {
-          this.onSecretLevelFound(LIGHTS_OUT_LEVEL);
-        }
-      }
-
       // The Poolrooms' other door (once drained): out onto the road to Level 94's town,
       // the alternative to the station door and Level 79.
       if (embodied && this.level === POOLROOMS_LEVEL && this.map && this.onSecretLevelFound && this.map.atTownExitDoor(this.player.position.x, this.player.position.z)) {
@@ -1712,7 +1949,7 @@ export class GameEngine {
       // Level 79's lighting belongs to its navigation sequences for the same reason.
       // Level 1's floor 3 schedules its own blackouts (updateGarage).
       // Level 94's lights belong to its day/night timeline.
-      this.map.rollGlobalEvents = this.isWorldAuthority && this.level !== HOTEL_LEVEL && this.level !== LOBBY_LEVEL && this.level !== FUN_LEVEL && this.level !== SPACE_LEVEL && this.level !== OLD_TOWN_LEVEL && this.level !== 1;
+      this.map.rollGlobalEvents = this.isWorldAuthority && this.level !== HOTEL_LEVEL && this.level !== LOBBY_LEVEL && this.level !== FUN_LEVEL && this.level !== SPACE_LEVEL && this.level !== OLD_TOWN_LEVEL && this.level !== DEEP_LEVEL && this.level !== 1;
       const eventBefore = this.map.globalEventState;
       this.map.updateLights(
         delta,
@@ -1812,6 +2049,15 @@ export class GameEngine {
           background.copy(a.fog);
         }
 
+        // Levels 7 & 8: the dim light over the water, the zones' murk under it, the caves' dark.
+        if (this.deepDirector) {
+          const a = this.deepDirector.atmosphere();
+          this.ambientLight.color.copy(a.ambient);
+          this.ambientLight.intensity = a.intensity;
+          if (fog) { fog.color.copy(a.fog); fog.density = a.density; }
+          background.copy(a.fog);
+        }
+
         // Abandoned Office: lightning through the windows washes the floor in cold white.
         if (this.officeFlash > 0) {
           this.ambientLight.intensity += this.officeFlash * 0.9;
@@ -1867,6 +2113,13 @@ export class GameEngine {
       }
 
       if (this.hotelDirector?.blackout) this.flashlight.visible = false;
+      // Levels 7 & 8's caves: a weak lamp on a draining battery.
+      if (this.deepDirector) {
+        const f = this.deepDirector.flashlightFactor();
+        this.flashlight.intensity *= f.intensity;
+        this.flashlight.distance = 16 * f.range;
+        if (f.intensity === 0) this.flashlight.visible = false;
+      }
 
       // Report current player telemetry states up to React UI components (optimized throttling to avoid React 60fps churn)
       const diffStamina = Math.abs(this.player.stamina - this.lastReportedStamina);
@@ -1902,7 +2155,7 @@ export class GameEngine {
       // Proximity VOIP: fade teammates in/out of hearing range, and poll the
       // local mic for the speaking indicator. No-ops entirely while disabled.
       if (this.voip.isEnabled) {
-        this.voip.updateVolumes(this.player.position.x, this.player.position.z, this.level, this.remoteStates);
+        this.voip.updateVolumes(this.player.position.x, this.player.position.z, this.level, this.remoteStates, (id) => this.radioBridged(id));
         this.voip.updateSpeakingIndicator(delta);
       }
 
@@ -1923,7 +2176,9 @@ export class GameEngine {
             flashlight: this.player.isFlashlightOn,
             state: this.player.state,
             level: this.level,
-            monsterSkin: this.cheatSkin ?? ""
+            monsterSkin: this.cheatSkin ?? "",
+            talking: this.voip.isEnabled && !this.voip.isMuted && this.voip.isSpeaking,
+            sanity: Math.round(this.sanity * 100) / 100,
           }));
           this.networkSendTimer = 0;
         }
@@ -1940,8 +2195,8 @@ export class GameEngine {
         if (!this.kingGrab) this.kingFlash = Math.max(0, this.kingFlash - delta * 3);
         this.deathBlack = Math.max(0, this.deathBlack - delta * 0.7);
         this.vhsMaterial.uniforms.uDread.value = this.level === LEVEL_G ? this.kingDread : this.level === OLD_TOWN_LEVEL ? this.townDread : this.poolDirector ? this.poolDirector.dread * 0.35 : 0;
-        this.vhsMaterial.uniforms.uUnder.value = this.poolDirector?.underwater ?? 0;
-        this.vhsMaterial.uniforms.uAir.value = this.poolDirector?.airDanger ?? 0;
+        this.vhsMaterial.uniforms.uUnder.value = this.poolDirector?.underwater ?? this.deepDirector?.underwater ?? 0;
+        this.vhsMaterial.uniforms.uAir.value = this.poolDirector?.airDanger ?? this.deepDirector?.airDanger ?? 0;
         this.vhsMaterial.uniforms.uFlash.value = this.kingFlash;
         this.vhsMaterial.uniforms.uBlack.value = Math.min(1, this.deathBlack * 1.6);
         if (this.cutscene) {
@@ -3051,6 +3306,7 @@ export class GameEngine {
       ctx.fillRect(0, 0, 16, 16);
     }
     const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace; // warm-tinted, not a mask
 
     const material = new THREE.PointsMaterial({
       color: 0xddd7b5, // Pale dusty gold
@@ -3186,6 +3442,7 @@ export class GameEngine {
     this.teardownFun();
     this.teardownSpace();
     this.teardownPool();
+    this.teardownDeep();
     this.teardownTown();
     this.teardownHotel();
     this.teardownLevelG();
@@ -3233,6 +3490,9 @@ export class GameEngine {
     this.map = new ProceduralMap(seed, level, this.quality);
     this.map.noiseBus = this.noiseBus;
     this.map.visitTracker = this.visitTracker;
+    this.map.dynamics = this.dynamics;
+    this.map.setDeepSide(this.deepSide);
+    this.beginLevelDynamics(seed, level);
     this.lightPool.invalidate();
     
     // Pre-create/load the entire proximity map meshes before placing/spawning the player
@@ -3257,6 +3517,7 @@ export class GameEngine {
     this.setupFun();
     this.setupSpace();
     this.setupPool();
+    this.setupDeep();
     this.setupTown();
     this.setupHotel();
     this.requestLevelSync();
@@ -3329,6 +3590,7 @@ export class GameEngine {
       const def12 = LEVEL_DEFS[SPACE_LEVEL];
       if (def12.spawn.kind === "static") this.spawnStaticRoster(def12.spawn.roster, 4);
     }
+    if (level === DEEP_LEVEL) this.spawnDeepEntities();
 
     // Level 94: the King on his throne from the start; the Animations come with the night.
     if (level === OLD_TOWN_LEVEL) this.spawnTownKing();
@@ -3860,6 +4122,7 @@ export class GameEngine {
   public tryTurnValve(): boolean {
     // The exit landing's shutter wheel shares the valves' key.
     if (!this.isDead && !this.isWaitingForTransition && this.poolDirector?.interact()) return true;
+    if (!this.isDead && !this.isWaitingForTransition && this.deepDirector?.interact()) return true;
     if (this.isDead) return false;
     const i = this.nearestUntouchedValveIndex();
     if (i < 0) return false;
@@ -4012,7 +4275,7 @@ export class GameEngine {
     if (this.map && this.player && this.player.mapFullyLoaded && (this.player.isLocked || this.player.isOverrideActive)) {
       const [fx, fz] = this.lookDirectionXZ();
       const funPrompt = this.funDirector ? this.funDirector.interactionPrompt() : null;
-      const spacePrompt = this.spaceDirector ? this.spaceDirector.interactionPrompt() : this.poolDirector?.interactionPrompt() ?? null;
+      const spacePrompt = this.spaceDirector ? this.spaceDirector.interactionPrompt() : this.poolDirector?.interactionPrompt() ?? this.deepDirector?.interactionPrompt() ?? null;
       const townPrompt = this.townDirector ? this.townDirector.interactionPrompt() : null;
       const hotelPrompt = this.hotelDirector?.interactionPrompt();
       if (hotelPrompt) {
@@ -4232,6 +4495,121 @@ export class GameEngine {
     if (!this.poolDirector || !this.player) return;
     this.poolDirector.update(delta);
     this.map.pool?.update(delta);
+  }
+
+  // ---------------------------------------------------------------------
+  // Levels 7 & 8 (see levels/deepDirector.ts)
+  // ---------------------------------------------------------------------
+
+  private deepDirector: DeepDirector | null = null;
+  private deepShake = 0;
+  /** Which half this explorer arrives in on Levels 7 & 8 (set by App from the server before a transition). */
+  public deepSide: 7 | 8 = 7;
+  private lastDeepObjective: string | null = null;
+
+  private teardownDeep() {
+    this.deepDirector?.dispose();
+    this.deepDirector = null;
+    if (this.flashlight) this.flashlight.distance = 16;
+    if (this.lastDeepObjective !== null) { this.lastDeepObjective = null; this.onObjectiveChange?.(null); }
+  }
+
+  private setupDeep() {
+    this.teardownDeep();
+    const world = this.level === DEEP_LEVEL ? this.map?.deep : null;
+    if (!world) return;
+    const director = new DeepDirector(world, {
+      audio: this.audio,
+      scene: this.scene,
+      map: () => this.map,
+      player: () => this.player,
+      ripples: () => this.ripples,
+      notify: (text) => this.onHUDNotification?.(text),
+      breath: (value) => this.onBreathChange?.(value),
+      objective: (text) => { this.lastDeepObjective = text; this.onObjectiveChange?.(text); },
+      noise: (x, z, loudness, source) => this.noiseBus.emit(x, z, loudness, source, this.totalPlayTime),
+      rescue: (x, z, loss) => {
+        this.audio.playEntityCatchSound(0.4);
+        if (!this.cheatLife) this.sanity = Math.max(0.05, this.sanity - loss);
+        this.onSanityChange?.(this.sanity);
+        this.player.placeAt(x, z);
+        this.deathBlack = 1.2;
+        this.map.performProximityCulling(this.scene, x, z, true);
+      },
+      drainSanity: (amount) => { if (!this.cheatLife) this.sanity = Math.max(0, this.sanity - amount * this.sanityDrainFactor()); },
+      inactive: () => this.isDead || this.isWaitingForTransition,
+      authority: () => this.isWorldAuthority,
+      entities: () => this.entities,
+      send: (action: DeepAction, index?: number) => this.sendToServer({ type: "deep_action", level: DEEP_LEVEL, action, index }),
+      escape: () => this.onEscapeTrigger?.(),
+      shake: (amount) => { this.deepShake = Math.max(this.deepShake, amount); },
+    });
+    this.deepDirector = director;
+    this.player.onBodyEvent = (kind, strength) => director.onBodyEvent(kind, strength);
+  }
+
+  private updateDeep(delta: number) {
+    if (!this.deepDirector || !this.player) return;
+    this.deepDirector.update(delta);
+    const rig = this.camera.parent;
+    if (this.deepShake > 0 && rig) {
+      rig.position.x += (Math.random() - 0.5) * this.deepShake * 2;
+      rig.position.y += (Math.random() - 0.5) * this.deepShake * 2;
+    }
+    this.deepShake = Math.max(0, this.deepShake - delta * 0.5);
+  }
+
+  /** The room's shared Levels 7 & 8 state (deep_state from the server). */
+  public applyDeepState(msg: { level?: unknown; ladder?: unknown; valves?: unknown; sumpOpen?: unknown; radio?: unknown; elapsed?: unknown; lure?: unknown }) {
+    if (!this.deepDirector || msg.level !== DEEP_LEVEL) return;
+    const valves = Array.isArray(msg.valves) ? msg.valves.filter((v): v is number => Number.isInteger(v) && v >= 0 && v < 3) : [];
+    const state: DeepState = {
+      ladder: msg.ladder === true,
+      valves,
+      sumpOpen: msg.sumpOpen === true,
+      radio: msg.radio === true,
+      elapsed: typeof msg.elapsed === "number" && Number.isFinite(msg.elapsed) ? msg.elapsed : 0,
+      lure: typeof msg.lure === "number" && Number.isFinite(msg.lure) ? Math.max(0, msg.lure) : 0,
+    };
+    this.deepDirector.applyState(state);
+  }
+
+  /** Someone rang a rock instrument (deep_event from the server). */
+  public applyDeepEvent(msg: { level?: unknown; kind?: unknown; index?: unknown }) {
+    if (!this.deepDirector || msg.level !== DEEP_LEVEL) return;
+    if (msg.kind === "instrument" && typeof msg.index === "number") this.deepDirector.instrumentRang(msg.index);
+  }
+
+  /** With the field radio on, teammates in the other half are heard over it. */
+  private radioBridged(peerId: string): boolean {
+    if (!this.deepDirector?.radioOn || !this.player) return false;
+    const r = this.remoteStates.get(peerId);
+    if (!r || (r.level ?? this.level) !== this.level) return false;
+    const mine = this.deepDirector.half(this.player.position.x, this.player.position.z);
+    const theirs = this.deepDirector.half(r.x, r.z);
+    return !!mine && !!theirs && mine !== theirs;
+  }
+
+  /** Levels 7 & 8's reach rules: the swimmers by depth band, the cave mobs never into the water. */
+  private deepCanCatch(entity: WanderingEntity): boolean {
+    const eye = this.player.position.y;
+    if (entity.type === EntityType.TINY) return eye > TWILIGHT_BOTTOM - 0.5 && Math.abs(eye - entity.mesh.position.y) < 3;
+    if (entity.type === EntityType.THING) return eye < TWILIGHT_BOTTOM + 0.5 && Math.abs(eye - entity.mesh.position.y) < 3.5;
+    const cell = deepCellAt(Math.floor(this.player.position.x / DEEP_CELL), Math.floor(this.player.position.z / DEEP_CELL));
+    return !!cell && cell.half === 8 && cell.water === null && cell.kind !== "camp";
+  }
+
+  /** Levels 7 & 8's residents: the static roster, then each spider leashed to its nest. */
+  private spawnDeepEntities() {
+    const def = LEVEL_DEFS[DEEP_LEVEL];
+    if (def.spawn.kind !== "static") return;
+    this.spawnStaticRoster(def.spawn.roster, 6);
+    for (const e of this.entities) {
+      if (e.type !== EntityType.ARACHNID) continue;
+      e.homeGX = e.gridX;
+      e.homeGZ = e.gridZ;
+      e.leash = NEST_LEASH;
+    }
   }
 
   private teardownSpace() {
@@ -4519,6 +4897,7 @@ export class GameEngine {
     }
     if (this.level === 1) this.sendToServer({ type: "garage_sync", level: 1 });
     if (this.level === ABANDONED_OFFICE_LEVEL) this.sendToServer({ type: "meg_sync", level: ABANDONED_OFFICE_LEVEL });
+    if (this.level === DEEP_LEVEL) this.sendToServer({ type: "deep_sync", level: DEEP_LEVEL });
   }
 
   /** A teammate took a map pickup: hide it here, and share a Level G document's digit. */
@@ -4880,7 +5259,6 @@ export class GameEngine {
     if (!map) return [];
     const cs = map.cellSize;
     const targets: { x: number; z: number; label: string }[] = [];
-    if (this.level === 1 && map.secretGridX >= 0) targets.push({ x: (map.secretGridX + 0.5) * cs, z: (map.secretGridZ + 0.5) * cs, label: "6" });
     if (this.level === POOLROOMS_LEVEL && map.townExitX >= 0) targets.push({ x: (map.townExitX + 0.5) * cs, z: (map.townExitZ + 0.5) * cs, label: "94" });
     if (this.level === ABANDONED_OFFICE_LEVEL && map.abandonedSecretX >= 0) targets.push({ x: (map.abandonedSecretX + 0.5) * cs, z: (map.abandonedSecretZ + 0.5) * cs, label: "G" });
     return targets;
@@ -5651,7 +6029,9 @@ export class GameEngine {
 
   /** Strange Crystal cuts every sanity drain while it's carried (one is enough; they don't stack). */
   private sanityDrainFactor(): number {
-    return this.inventory.includes("strange_crystal") ? CRYSTAL_DRAIN_FACTOR : 1.0;
+    const crystal = this.inventory.includes("strange_crystal") ? CRYSTAL_DRAIN_FACTOR : 1.0;
+    // A "bleed" anomaly makes this level harder on the mind.
+    return crystal * this.dynamics.anomalies.sanityDrain;
   }
 
   /** Radar display range in meters — extended while a cassette tape plays. */
@@ -5665,6 +6045,8 @@ export class GameEngine {
   public destroy() {
     this.endCutscene();
     this.superGuards.dispose();
+    this.hallucinations?.dispose();
+    this.traceMarkers?.clear();
     this.isRunning = false;
     this.timer.dispose();
     if (this.animationFrameId) {
@@ -5683,6 +6065,7 @@ export class GameEngine {
     this.teardownFun();
     this.teardownSpace();
     this.teardownPool();
+    this.teardownDeep();
     this.teardownTown();
     if (this.fadeOverlay) {
       this.fadeOverlay.geometry.dispose();

@@ -15,7 +15,7 @@
  */
 
 /** "water": something moving through the Poolrooms' water (strokes, splashes, wading, bubbles); "fall": a body landing from a height. */
-export type NoiseSource = "footstep" | "prop" | "water" | "fall";
+export type NoiseSource = "footstep" | "prop" | "water" | "fall" | "voice";
 
 export interface NoiseEvent {
   x: number;
@@ -34,8 +34,11 @@ export class NoiseBus {
   /** Events older than this are forgotten — roughly how long a sound "lingers" perceptually. */
   private static readonly MAX_AGE_S = 4.0;
 
+  /** Multiplier on every emitted loudness (an "echo" anomaly makes sounds carry further). */
+  gain = 1;
+
   emit(x: number, z: number, loudness: number, source: NoiseSource, atS: number) {
-    this.events.push({ x, z, loudness, source, atS });
+    this.events.push({ x, z, loudness: Math.min(1.6, loudness * this.gain), source, atS });
   }
 
   /** Drops events older than MAX_AGE_S. Call once per frame (authority only) before querying. */

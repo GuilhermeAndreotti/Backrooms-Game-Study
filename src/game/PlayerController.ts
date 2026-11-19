@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { ProceduralMap } from "./ProceduralMap";
 import { GAME_KEYS, isTypingInField, lockGameInput } from "../utils/input";
-import { PoolLadder, poolLadderFrom } from "./levels/poolLayout";
+import type { TerrainLadder } from "./levels/verticalTerrain";
 
 /**
  * Eye height (`position.y`) while standing/crouching. Shared with GameEngine
@@ -133,7 +133,7 @@ export class PlayerController {
   /** Water surface at the player's position, or null (dry). */
   public waterSurface: number | null = null;
   /** The ladder being climbed, if any. */
-  public climbing: PoolLadder | null = null;
+  public climbing: TerrainLadder | null = null;
   private strokeTimer = 0;
   private climbSoundTimer = 0;
   /** Callback for PlayerBodyEvent (strength 0..1.5, or metres fallen for "land"). */
@@ -577,7 +577,10 @@ export class PlayerController {
     const eye = this.footY + this.currentHeight;
     // What you can get onto: a step on foot, a ledge just above the water when swimming at the surface.
     const atSurface = this.swimming && surface !== null && eye > surface - 0.15;
-    const probeY = atSurface ? surface! : this.footY;
+    // A swimming body lies flat: under water its lowest point is just below the eyes, not
+    // "feet" a standing height down — with feet, a diver at the bottom sank them under the
+    // floor and its own cell turned into a ledge too high to cross.
+    const probeY = atSurface ? surface! : this.swimming ? Math.max(this.footY, eye - 0.45) : this.footY;
     const rise = atSurface ? HOIST_UP : STEP_UP;
     const blocked = (x: number, z: number) =>
       !this.isNoclipping && (map.checkCollision(x, z, radius) || map.blocksBody(x, z, radius, probeY + rise, eye + 0.14));
@@ -664,7 +667,10 @@ export class PlayerController {
           this.vy = 0;
           this.grounded = true;
           if (newGround - this.footY > 0.3) {
-            // Coming up from below: pulled out of the water onto a ledge (the grounded step eases it).
+            // Coming up from below: pulled out of the water onto a ledge. Onto it at once —
+            // easing up left the feet below the ledge for a few frames, and the next frame's
+            // collision (ledge above a wading body's step) shoved you straight back into the water.
+            this.footY = newGround;
             this.onBodyEvent?.("hoist", 0.6);
           } else {
             this.footY = newGround;
@@ -710,11 +716,11 @@ export class PlayerController {
   }
 
   /** The ladder in front of you, close enough to grab and not yet climbed. */
-  private ladderInReach(): PoolLadder | null {
+  private ladderInReach(): TerrainLadder | null {
     const cs = this.map.cellSize;
     const gx = Math.floor(this.position.x / cs), gz = Math.floor(this.position.z / cs);
     const lookX = -Math.sin(this.rotation.y), lookZ = -Math.cos(this.rotation.y);
-    for (const l of poolLadderFrom(gx, gz)) {
+    for (const l of this.map.terrain?.laddersFrom(gx, gz) ?? []) {
       if (this.footY > l.top - 0.4) continue;
       if (lookX * l.dx + lookZ * l.dz < 0.5) continue;
       const edge = l.dx !== 0 ? (l.x + 0.5 + l.dx * 0.5) * cs : (l.z + 0.5 + l.dz * 0.5) * cs;

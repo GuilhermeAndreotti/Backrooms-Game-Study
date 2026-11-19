@@ -40,6 +40,14 @@ export enum EntityType {
   ANIMATION = "ANIMATION",
   /** Level 94's boss: sits on his throne until someone comes close, then never stops. */
   TOWN_KING = "TOWN_KING",
+  /** Level 7's upper ocean (Daylight/Twilight): hunts by ear, stunned by loud noise. */
+  TINY = "TINY",
+  /** Level 7's deep (Midnight/Abyss): drawn by light, repelled by a beam held on it up close. */
+  THING = "THING",
+  /** Level 8's serpent: burrows through the rock, feels footsteps. */
+  WRANGLER = "WRANGLER",
+  /** Level 8's hive spiders: territorial, can't swim. */
+  ARACHNID = "ARACHNID",
 }
 
 /** Every known entity type, in enum declaration order. The single source of truth for server/client whitelists. */

@@ -2,7 +2,7 @@
 
 - **Id de rede:** `1` — **Grid:** 48×48 — **Layout:** [levels/garageLayout.ts](../../src/game/levels/garageLayout.ts)
 - **Entidades:** `DULLER` ×2, `CLUMP`, `ECO`, `OBSERVADOR` (só no andar 1) + os *Smilers* do andar 3
-- **Próximo nível:** Level 2 · **Secreto:** corredor escuro → [Level 6 (Lights Out)](level-6-lights-out.md)
+- **Próximo nível:** Level 2
 
 ## Ambientação
 
@@ -46,10 +46,6 @@ A saída fica na outra ponta do andar: a **boca de um cano gigante** saindo da p
 ### No radar
 
 Além das paredes da grade, o radar mostra o que o mapa não guarda como parede: as **laterais das rampas** e o **portão de enrolar** do andar 2 (em laranja enquanto fechado). No andar 2, os **carros estacionados** aparecem na cor que têm (os cinza, que não contam para o código, em tom apagado) e na direção em que estão parados, dentro do alcance do radar — a fita cassete aumenta esse alcance.
-
-## Secreto: Lights Out
-
-Existe um corredor lateral **sem luz** com um beco sem saída. Chegar ao fim dele leva o jogador (sozinho) ao [Level 6](level-6-lights-out.md). É um desvio opcional; ele volta pela Electrical Room.
 
 ## Referências no código
 

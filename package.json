@@ -12,6 +12,8 @@
     "assets:mobs": "python3 scripts/creature-textures.py && tsx scripts/build-mobs.ts",
     "test:mobs": "node --import tsx --test scripts/mob-assets.test.ts",
     "test:hotel": "node --import tsx --test src/shared/hotel.test.ts",
+    "test:route": "node --import tsx --test src/shared/route.test.ts",
+    "test:deep": "node --import tsx --test src/game/levels/deepLayout.test.ts",
     "test:hotel:multiplayer": "node --import tsx --test src/shared/hotel.multiplayer.test.ts"
   },
   "dependencies": {

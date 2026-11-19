@@ -13,7 +13,10 @@ import { EntityType } from "../shared/entityTypes";
 import { MOB_DEFS } from "./mobs/registry";
 import { MobBuildCtx, MobJoints, MobSenseCtx, NO_SCRIPTED_POSE } from "./mobs/types";
 import { resetRig } from "./mobs/anim";
+import { sensePerception } from "./mobs/perception";
+import { habitSenseScale } from "../shared/habits";
 import { ELECTRICAL_ROOM_LEVEL, LEVEL_2, LIGHTS_OUT_LEVEL, POOLROOMS_LEVEL } from "./levels/constants";
+import { deepEntityMayEnter } from "./levels/deepLayout";
 import { SPACE_DOOR_RANGE, SPACE_PATROL_POINTS, SPACE_RECTS, SpaceRect, spaceCabinAt, spaceDoorAt, spaceSightClear } from "./levels/spaceLayout";
 import { townEntityMayEnter } from "./levels/townLayout";
 import { VigiaBrain, VigiaSelf, VigiaTarget } from "./mobs/vigiaBrain";
@@ -76,6 +79,7 @@ export interface EntityNetState {
   s: string;  // speech bubble text
   k: number;  // scripted pose (MobSenseResult.pose), 0 = none
   h?: number; // where a mob whose body shows its sight cone faces while standing (radians), when it has one (O Vigia)
+  y?: number; // a swimmer's height (Levels 7 & 8), when it has one
 }
 
 export class WanderingEntity {
@@ -98,6 +102,21 @@ export class WanderingEntity {
   public hunting = false;
   /** The explorer it's after is crouched in a closet it hasn't seen through yet. */
   public targetHidden = false;
+  /**
+   * Levels 7 & 8's swimmers: the world Y the body swims at (set per frame by
+   * DeepDirector on the authority, streamed as `y`); null: it walks on the floor.
+   */
+  public swimY: number | null = null;
+  /** The hunted explorer's eye height, for senses that care about depth. */
+  public targetY = 1.6;
+  /** Somewhere to head for instead of wandering while not hunting (a lure, a retreat); null: wander. */
+  public goalOverride: [number, number] | null = null;
+  /** Seconds it won't hunt anyone (stunned, driven off). */
+  public calmTimer = 0;
+  /** A territorial mob's home cell and how far from it (cells) it may ever go; leash 0: anywhere. */
+  public homeGX = -1;
+  public homeGZ = -1;
+  public leash = 0;
   /** The Poolrooms: what the Vigia knows of the explorer it's attending to (GameEngine fills it in before update()). */
   public vigiaTarget: VigiaTarget | null = null;
   /** The Poolrooms' Vigia's mind (see mobs/vigiaBrain.ts); null for every other mob and level. */
@@ -298,7 +317,10 @@ export class WanderingEntity {
       this.speechCanvas.width = 320;
       this.speechCanvas.height = 90;
     }
-    if (!this.speechTexture) this.speechTexture = new THREE.CanvasTexture(this.speechCanvas);
+    if (!this.speechTexture) {
+      this.speechTexture = new THREE.CanvasTexture(this.speechCanvas);
+      this.speechTexture.colorSpace = THREE.SRGBColorSpace; // coloured subtitle text, not a mask
+    }
     return this.speechTexture;
   }
 
@@ -369,7 +391,7 @@ export class WanderingEntity {
     let ey = MOB_DEFS[this.type].baseHeight;
 
     // Level 1's sectors are real stacked storeys — stand on this cell's floor.
-    ey += this.map.standHeightAt(wx, wz);
+    ey = this.swimY ?? ey + this.map.standHeightAt(wx, wz);
 
     this.mesh.position.set(wx, ey, wz);
     this.updateWallClipLook();
@@ -403,6 +425,7 @@ export class WanderingEntity {
       s: this.currentSpeechText,
       k: this.pose,
       ...(this.scriptedHeading !== null ? { h: Math.round(this.scriptedHeading * 100) / 100 } : {}),
+      ...(this.swimY !== null ? { y: Math.round(this.swimY * 100) / 100 } : {}),
     };
   }
 
@@ -427,6 +450,7 @@ export class WanderingEntity {
     this.currentSpeechText = s.s;
     this.pose = s.k ?? 0;
     this.scriptedHeading = typeof s.h === "number" ? s.h : null;
+    this.swimY = typeof s.y === "number" ? s.y : null;
 
     if (cellChanged) this.updateWallClipLook();
     if (looksChanged) this.updateVisualState(); // forced: a coalesced skip would never be retried
@@ -520,8 +544,18 @@ export class WanderingEntity {
 
     // --- Height: floor + hover bob (gait bounce takes over while walking)
     const bobOffset = Math.sin(this.bobTime * def.bobFreq) * def.bobAmp * (1 - this.moveWeight * 0.7);
-    const floorY = this.map.standHeightAt(pos.x, pos.z);
-    pos.y = floorY + def.baseHeight + bobOffset;
+    if (this.swimY !== null) {
+      // A swimmer glides toward the depth it's been given, never snapping.
+      pos.y += (this.swimY + bobOffset - pos.y) * Math.min(1, delta * 2.5);
+    } else {
+      const floorY = this.map.standHeightAt(pos.x, pos.z);
+      pos.y = floorY + def.baseHeight + bobOffset;
+    }
+    // The Wrangler is only seen where it breaks out of the rock.
+    if (this.type === EntityType.WRANGLER) {
+      const cs = this.map.cellSize;
+      this.mesh.visible = this.map.grid[Math.floor(pos.x / cs)]?.[Math.floor(pos.z / cs)] !== CellType.SOLID;
+    }
 
     // --- Rig (skipped far away: nobody can read a limb at 40 m)
     const body = this.bodyRoot;
@@ -655,6 +689,7 @@ export class WanderingEntity {
       map: this.map,
       noiseBus: this.map.noiseBus,
       visitTracker: this.map.visitTracker,
+      playerY: this.targetY,
     };
   }
 
@@ -724,8 +759,15 @@ export class WanderingEntity {
     }
 
     if (!this.vigia && this.type !== EntityType.ALIEN && this.map.networkLevel !== LEVEL_2 && this.map.networkLevel !== LIGHTS_OUT_LEVEL) {
-      const ctx = this.senseCtx(delta, distanceMeters, playerX, playerZ, playerState, cameraDir, isFlashlightOn);
-      const result = senseDef.sense(ctx);
+      // The Backrooms learn (src/shared/habits.ts): a habit the group leans on
+      // makes the matching sense reach further — expressed as the explorer
+      // seeming closer than they are, so every per-mob sense() benefits as is.
+      const dyn = this.map.dynamics;
+      const habitScale = dyn ? habitSenseScale(dyn.habits, { running: playerState === "running", crouching: playerState === "crouching", flashlight: !!isFlashlightOn }) : 1;
+      const ctx = this.senseCtx(delta, distanceMeters / habitScale, playerX, playerZ, playerState, cameraDir, isFlashlightOn);
+      // This level's anomaly may have swapped this mob's sense for a generic one (src/shared/anomalies.ts).
+      const swapped = dyn?.anomalies.senseSwap.get(this.type);
+      const result = swapped ? sensePerception(swapped, senseDef, ctx) : senseDef.sense(ctx);
       this.isChasing = result.chasing;
       this.moveSpeed = result.speed;
       this.pose = result.pose ?? 0;
@@ -743,6 +785,18 @@ export class WanderingEntity {
           pzGrid = Math.max(2, Math.min(this.map.gridSize - 3, this.gridZ + Math.round(fromPlayer.z * 12)));
         }
       }
+    }
+
+    // Level-wide pacing: a "swift" anomaly speeds everything up; the director
+    // slows the hunt down for a while after a long, intense stretch.
+    const dynamics = this.map.dynamics;
+    if (dynamics && !this.vigia) this.moveSpeed *= dynamics.anomalies.speed * dynamics.pace;
+
+    // Stunned or driven off: no hunting for a while, whatever it senses.
+    if (this.calmTimer > 0) {
+      this.calmTimer = Math.max(0, this.calmTimer - delta);
+      this.isChasing = false;
+      this.searchTimer = 0;
     }
 
     if (!this.isChasing && this.searchTimer > 0) this.searchTimer -= delta;
@@ -837,6 +891,8 @@ export class WanderingEntity {
     let step: [number, number] | null = null;
     if (this.isChasing) {
       step = this.bfsFirstStep(pXg, pZg) ?? this.greedyStep(pXg, pZg);
+    } else if (this.goalOverride && (this.gridX !== this.goalOverride[0] || this.gridZ !== this.goalOverride[1])) {
+      step = this.bfsFirstStep(this.goalOverride[0], this.goalOverride[1]) ?? this.greedyStep(this.goalOverride[0], this.goalOverride[1]);
     } else if (this.searchTimer > 0 && this.lastKnownX >= 0) {
       if (this.gridX === this.lastKnownX && this.gridZ === this.lastKnownZ) {
         this.searchTimer = 0;
@@ -916,6 +972,12 @@ export class WanderingEntity {
   /** Whether a step from cell (fx, fz) into (x, z) is clear of walls and props. */
   private fingerCanEnter(fx: number, fz: number, x: number, z: number): boolean {
     if (x < 2 || z < 2 || x >= this.map.gridSize - 2 || z >= this.map.gridSize - 2) return false;
+    if (this.leash > 0 && Math.hypot(x - this.homeGX, z - this.homeGZ) > this.leash) return false;
+    // Levels 7 & 8: swimmers keep to the ocean, cave mobs to dry cave floor; the Wrangler goes through rock.
+    if (this.map.deep) {
+      if (!deepEntityMayEnter(this.type, x, z)) return false;
+      if (this.type === EntityType.WRANGLER) return true;
+    }
     if (this.map.grid[x][z] === CellType.SOLID) return false;
     if (!this.map.isWalkableForEntities(x, z)) return false;
     const cs = this.map.cellSize;
@@ -1477,6 +1539,13 @@ export class WanderingEntity {
     this.chaseTargetX = 0;
     this.chaseTargetZ = 0;
     this.isChasing = false;
+    this.swimY = null;
+    this.targetY = 1.6;
+    this.goalOverride = null;
+    this.calmTimer = 0;
+    this.homeGX = this.homeGZ = -1;
+    this.leash = 0;
+    this.mesh.visible = true;
     this.resetBodyAnimation();
     // A pooled entity is dormant until resetForReuse() assigns its next map.
     // Keeping this link retains an entire cleared level after a transition.

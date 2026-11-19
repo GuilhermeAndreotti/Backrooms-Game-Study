@@ -33,14 +33,14 @@ import { EMPTY_CHESS, type ChessNetState } from "./shared/chess";
 import type { TownDialogueView } from "./game/levels/townDirector";
 import type { SpaceTerminalId, WireColor } from "./game/levels/spaceLayout";
 import { AdSlot } from "./components/AdSlot";
-import { LOBBY_LEVEL, FUN_LEVEL, SPACE_LEVEL, HOTEL_LEVEL, LEVEL_G, LIGHTS_OUT_LEVEL, ELECTRICAL_ROOM_LEVEL, ABANDONED_OFFICE_LEVEL, POOLROOMS_LEVEL, OLD_TOWN_LEVEL, ENDING_LEVELS, nextMainLevel } from "./game/levels/constants";
+import { LOBBY_LEVEL, FUN_LEVEL, SPACE_LEVEL, HOTEL_LEVEL, LEVEL_G, LIGHTS_OUT_LEVEL, ELECTRICAL_ROOM_LEVEL, ABANDONED_OFFICE_LEVEL, POOLROOMS_LEVEL, OLD_TOWN_LEVEL, ENDING_LEVELS, DEEP_LEVEL, nextMainLevel } from "./game/levels/constants";
 import { HotelPanelModal } from "./components/HotelPanelModal";
 import type { HotelPanel } from "./game/levels/hotelDirector";
 import { addAchievementListener, removeAchievementListener, unlockAchievement } from "./utils/achievements";
 import { isTypingInField, lockGameInput } from "./utils/input";
 import { EMPTY_FACE } from "./utils/face";
 import { BackroomsLore, generateProceduralLore } from "./utils/lore";
-import { t, useLanguage, localeTag } from "./i18n";
+import { t, useLanguage, localeTag, type MessageKey } from "./i18n";
 import { LeaderboardModal } from "./components/LeaderboardModal";
 import { RunTimer } from "./components/RunTimer";
 import { formatRunTime } from "./utils/runTime";
@@ -161,7 +161,7 @@ export default function App() {
   const [isDead, setIsDead] = useState(false);
   const [spectateName, setSpectateName] = useState<string | null>(null);
   const [allDead, setAllDead] = useState(false);
-  const [exitProgress, setExitProgress] = useState<{ level: number; ready: number; required: number } | null>(null);
+  const [exitProgress, setExitProgress] = useState<{ level: number; ready: number; required: number; votes: Record<string, number>; choice: number | null } | null>(null);
   const [waitingForExit, setWaitingForExit] = useState(false);
   const [roomConfig, setRoomConfig] = useState<RoomConfig>({ deathAction: "current_level", secretRoutes: true });
   const roomConfigRef = useRef(roomConfig);
@@ -1011,26 +1011,17 @@ export default function App() {
                       const engine = engineRef.current;
                       if (!engine) return;
 
-                      const nextLevel = nextMainLevel(engine.level);
-                      if (nextLevel !== null) {
+                      // Every exit but the expedition's endings is a vote, not a jump: this
+                      // explorer waits there (spectating) until every living teammate has
+                      // picked an exit too, and the server moves the room to the most-voted
+                      // one (a tie is a draw). See src/shared/route.ts.
+                      const online = socketRef.current?.readyState === WebSocket.OPEN;
+                      if (online && !ENDING_LEVELS.includes(engine.level)) {
                         if (engine.level === FUN_LEVEL) unlockAchievement("level_fun_escaped");
-                        // Ask the server to advance the whole room together instead
-                        // of transitioning just this client: previously each player
-                        // who found the exit noclipped into their own next level,
-                        // leaving the group split across levels. The actual
-                        // transition now runs for every player (this one included)
-                        // when the server's "level_transition" broadcast comes back
-                        // — see that handler below.
-                         if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-                          socketRef.current.send(JSON.stringify({
-                            type: "level_transition_request",
-                             level: nextLevel,
-                           }));
-                         }
-                      } else if (engine.level === LIGHTS_OUT_LEVEL && socketRef.current?.readyState === WebSocket.OPEN) {
-                        socketRef.current.send(JSON.stringify({ type: "level_transition_request", level: ELECTRICAL_ROOM_LEVEL, secret: true }));
-                      } else if (engine.level === LEVEL_G && socketRef.current?.readyState === WebSocket.OPEN) {
-                        socketRef.current.send(JSON.stringify({ type: "level_transition_request", level: ABANDONED_OFFICE_LEVEL, secret: true }));
+                        socketRef.current!.send(JSON.stringify({ type: "level_transition_request", exit: "main" }));
+                      } else if (!online && !ENDING_LEVELS.includes(engine.level)) {
+                        // Disconnected: there's no group to vote with; the reconnect flow takes over.
+                        return;
                       } else {
                         console.log("Explorer successfully escaped the Backrooms!");
                         // Only the main route's end (Level 79) is the way out of the Backrooms; the
@@ -1075,52 +1066,17 @@ export default function App() {
                     onMegDoorRequest: () => setIsMegDoorOpen(true),
                     onSecretLevelFound: (targetLevel: number) => {
                       if (roomConfigRef.current.secretRoutes === false) return;
-                       // Secret detours are local map changes, but their return
-                       // is sent to the server so the convergence at Level 4
-                       // remains synchronized.
+                      // A secret door is one more exit in the group's vote (src/shared/route.ts):
+                      // whoever finds it waits there, like at any exit, and the room goes
+                      // wherever most of the group chose. Achievements fire on arrival.
                       const engine = engineRef.current;
-                        // Level 94 has two ways in: the Poolrooms' other door and Level 79's UNKNOWN course.
-                        const from = targetLevel === LEVEL_G ? [ABANDONED_OFFICE_LEVEL]
-                          : targetLevel === OLD_TOWN_LEVEL ? [POOLROOMS_LEVEL, SPACE_LEVEL] : [1];
-                      if (!engine || !from.includes(engine.level)) return;
-
-                        if (targetLevel === LEVEL_G) {
-                        console.log("Found the office door that shouldn't exist... entering LEVEL G.");
-                        unlockAchievement("level_g_found");
-                      } else if (targetLevel === OLD_TOWN_LEVEL) {
-                        console.log("Left by the Poolrooms' other door or the station's unknown course... entering Level 94: Motion.");
-                        unlockAchievement("motion_found");
-                      } else {
-                         console.log("Found the dark corridor... entering Level 6: Lights Out.");
-                        unlockAchievement("secret_level_found");
+                      // Level 94 has two ways in: the Poolrooms' other door and Level 79's UNKNOWN course.
+                      const from = targetLevel === LEVEL_G ? [ABANDONED_OFFICE_LEVEL]
+                        : targetLevel === OLD_TOWN_LEVEL ? [POOLROOMS_LEVEL, SPACE_LEVEL] : [1];
+                      if (!engine || !from.includes(engine.level) || engine.isWaitingForTransition) return;
+                      if (socketRef.current?.readyState === WebSocket.OPEN) {
+                        socketRef.current.send(JSON.stringify({ type: "level_transition_request", level: targetLevel }));
                       }
-
-                      setLoadingMap(true);
-                      setLoadingProgress(0);
-                      setCurrentLevel(targetLevel);
-                       engine.transitionToLevel(targetLevel, seed, settings);
-
-                      if (engine.player) {
-                        engine.player.mapFullyLoaded = false;
-                      }
-
-                      engine.precreateMap((p) => {
-                        setLoadingProgress(Math.round(p * 100));
-                      }).then(() => {
-                        setLoadingProgress(100);
-                        setTimeout(() => {
-                          setLoadingMap(false);
-                          if (engineRef.current?.player) {
-                            engineRef.current.player.mapFullyLoaded = true;
-                          }
-                        }, 350);
-                      }).catch((err) => {
-                        console.error(`Error during secret level ${targetLevel} precreation:`, err);
-                        setLoadingMap(false);
-                        if (engineRef.current?.player) {
-                          engineRef.current.player.mapFullyLoaded = true;
-                        }
-                      });
                     },
                     onLevelGProgress: (progress) => setLevelGProgress(progress),
                     onMegProgress: (progress) => setMegProgress(progress),
@@ -1175,6 +1131,8 @@ export default function App() {
                 // (the rest of the group found an exit earlier) — catch up to that
                 // same level instead of spawning alone back on Level 0.
                 if (roomLevel > 0 && roomLevel !== LOBBY_LEVEL) {
+                  // Levels 7 & 8: the server put this late arrival in one of the two halves.
+                  engineRef.current.deepSide = data.deepSide === 8 ? 8 : 7;
                   engineRef.current.transitionToLevel(roomLevel, seed, settings);
                 }
                 setCurrentLevel(roomLevel);
@@ -1191,6 +1149,8 @@ export default function App() {
                 engineRef.current.localPlayerId = myId;
                 // Cheats this room already unlocked at the lobby terminal.
                 engineRef.current.applyRoomCheats(sanitizeRoomCheats(joinedCheats));
+                // What the Backrooms already learned about this group (src/shared/habits.ts).
+                engineRef.current.applyHabits(data.habits);
                 engineRef.current.onSpectateChange = setSpectateName;
                 engineRef.current.setWorldAuthority(worldAuthorityRef.current);
 
@@ -1241,7 +1201,7 @@ export default function App() {
             const forced = type === "respawn" || type === "return_to_lobby";
             // An explorer waiting alone in the lobby (they aborted) rejoins the
             // group on its next transition, whatever the level number.
-            if (!engine || typeof nextLevel !== "number" || (!forced && !data.secret && !data.convergence && !data.start && engine.level !== LOBBY_LEVEL && nextLevel !== nextMainLevel(engine.level))) return;
+            if (!engine || typeof nextLevel !== "number" || (!forced && !data.vote && !data.secret && !data.convergence && !data.start && engine.level !== LOBBY_LEVEL && nextLevel !== nextMainLevel(engine.level))) return;
 
             if (forced) {
               logSystemMessage(
@@ -1254,6 +1214,12 @@ export default function App() {
               console.log(`Group noclipped into Level ${nextLevel}!`);
               if (nextLevel === 1) unlockAchievement("noclip_master");
               if (nextLevel === FUN_LEVEL) unlockAchievement("level_fun_found");
+              // Secret doors are group votes now: their achievements fire on arrival.
+              if (nextLevel === LIGHTS_OUT_LEVEL) unlockAchievement("secret_level_found");
+              if (nextLevel === DEEP_LEVEL) unlockAchievement("deep_entered");
+              if (nextLevel === LEVEL_G) unlockAchievement("level_g_found");
+              if (nextLevel === OLD_TOWN_LEVEL) unlockAchievement("motion_found");
+              if (data.from === LEVEL_G) unlockAchievement("level_g_escaped");
             }
             // The expedition leaving the lobby for Level 0 is the player's first step in.
             if (nextLevel === 0) unlockAchievement("first_steps");
@@ -1299,6 +1265,9 @@ export default function App() {
               setLoadingMap(true);
               setLoadingProgress(0);
               setCurrentLevel(nextLevel);
+              // Levels 7 & 8: which half this explorer arrives in (the server splits the group).
+              const sides = data.deepSides && typeof data.deepSides === "object" ? data.deepSides as Record<string, unknown> : null;
+              engine.deepSide = sides?.[clientIdRef.current ?? ""] === 8 ? 8 : 7;
               engine.transitionToLevel(nextLevel, roomSeed, settings);
               if (nextLevel === POOLROOMS_LEVEL && data.poolroomsState) {
                 engine.applyPoolroomsState(data.poolroomsState);
@@ -1357,11 +1326,40 @@ export default function App() {
           }
 
           else if (type === "exit_progress") {
-            setExitProgress({ level: data.level, ready: data.ready, required: data.required });
+            const votes: Record<string, number> = data.votes && typeof data.votes === "object" ? data.votes : {};
+            setExitProgress((prev) => ({
+              level: data.level, ready: data.ready, required: data.required, votes,
+              choice: data.id === clientIdRef.current ? (typeof data.choice === "number" ? data.choice : null) : prev?.choice ?? null,
+            }));
             if (data.id === clientIdRef.current) {
               setWaitingForExit(true);
               engineRef.current?.setWaitingForTransition(true);
             }
+          }
+
+          else if (type === "exit_vote_result") {
+            const name = (lvl: number) => t(`radar.title.${lvl}` as MessageKey);
+            if (Array.isArray(data.tie) && data.tie.length > 1) {
+              logSystemMessage(t("exit.tie", { options: data.tie.map((l: number) => name(l)).join(" / "), name: name(data.level) }));
+            } else if (data.votes && Object.keys(data.votes).length > 1) {
+              logSystemMessage(t("exit.majority", { name: name(data.level) }));
+            }
+          }
+
+          else if (type === "deep_state") {
+            engineRef.current?.applyDeepState(data);
+          }
+
+          else if (type === "deep_event") {
+            engineRef.current?.applyDeepEvent(data);
+          }
+
+          else if (type === "habits") {
+            engineRef.current?.applyHabits(data.habits);
+          }
+
+          else if (type === "traces") {
+            engineRef.current?.applyTraces(data.level, data.traces);
           }
 
           else if (type === "ball") {
@@ -2157,6 +2155,16 @@ export default function App() {
               <div className="bg-black/75 border border-cyan-800 rounded px-5 py-3 text-center text-cyan-300 uppercase tracking-widest text-[10px]">
                 {t("exit.waiting")}<br />
                 <span className="text-stone-300">{exitProgress.ready}/{exitProgress.required}</span>
+                {Object.keys(exitProgress.votes).length > 0 && (
+                  <div className="mt-2 flex flex-col gap-0.5 normal-case tracking-normal text-[11px] text-stone-300">
+                    {(Object.entries(exitProgress.votes) as [string, number][]).sort((a, b) => b[1] - a[1]).map(([lvl, n]) => (
+                      <div key={lvl} className={Number(lvl) === exitProgress.choice ? "text-cyan-200" : ""}>
+                        {Number(lvl) === exitProgress.choice ? "▸ " : ""}{t(`radar.title.${lvl}` as MessageKey)}: <b>{n}</b>
+                      </div>
+                    ))}
+                    {Object.keys(exitProgress.votes).length > 1 && <div className="text-amber-300/80 text-[10px] mt-1">{t("exit.split")}</div>}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-3 bg-black/70 border border-cyan-950 rounded px-4 py-2 pointer-events-auto">
                 <button onClick={() => engineRef.current?.cycleSpectate(-1)} className="text-cyan-300 hover:text-white px-2 cursor-pointer" aria-label={t("dead.prev")}>◀</button>

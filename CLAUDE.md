@@ -17,7 +17,7 @@ npm run lint     # tsc --noEmit (this is the only "lint"/typecheck step — no e
 npm run clean    # rm -rf dist
 ```
 
-There is no test suite (no test runner configured, no `*.test.*`/`*.spec.*` files). Verifying a change means: `npm run lint`, then run `npm run dev` and check it in the browser — for gameplay/rendering changes, actually play the affected level.
+There is no full test suite; a few `node --test` files exist (`npm run test:route`, `test:hotel`, `test:hotel:multiplayer` (needs a running server; `HOTEL_TEST_WS` picks it), `test:mobs`, and `test:deep`). New mobs need a GLB: `npx tsx scripts/build-mobs.ts` (deterministic; with no arguments it also rewrites `public/assets/mobs/manifest.json`, which `test:mobs` checks). Verifying a change means: `npm run lint`, then run `npm run dev` and check it in the browser — for gameplay/rendering changes, actually play the affected level.
 
 The repo also carries `pnpm-lock.yaml`/`pnpm-workspace.yaml`, but treat `npm` as canonical — it's what `package-lock.json`, the Dockerfile, and CI use.
 
@@ -36,19 +36,20 @@ Monster AI, blackouts, and other level-wide random events used to run independen
 
 ### Level transitions are server-arbitrated
 
-A player reaching an exit sends `level_transition_request`; the room only actually advances (and broadcasts `level_transition` to everyone) if the requested level is strictly ahead of `room.level`. This keeps the group moving through levels together instead of each player noclipping into their own separate instance. `room_reset` (after everyone dies) and `start_game` (leaving the lobby) follow the same pattern.
+Every exit is a **vote** (`src/shared/route.ts`). A player reaching an exit — the ordinary one (`{ exit: "main" }`) or a secret door (`{ level: n }`) — sends `level_transition_request` and waits there spectating (`exit_progress` carries the running tally). Once every living explorer on the level has voted, the server picks the most-voted exit, draws at random among tied exits, broadcasts `exit_vote_result` and then `level_transition` (`vote: true`) to everyone. Only exits in `exitOptions(room.level, route)` count, so the group always stays on one level — the old solo secret detours and level changes via `update` frames are gone. `room.detourReturn` remembers where a secret level's exit leads (Level G → Terror Hotel). `room_reset` (after everyone dies) and `start_game` (leaving the lobby) are also server-arbitrated. Ending levels (79, 94) are not voted: leaving them ends the run individually.
 
 ### Level numbering
 
 Levels are plain numbers threaded through client and server (`GameEngine.level`, `PlayerState.level`, `RemotePlayer.level`). The source of truth is `src/game/levels/constants.ts`; per-level guides live in `docs/levels/`.
 
-- Main route (`MAIN_LEVELS`): `0` → `1` (garage) → `2` (Pipe Dreams) → `3` Electrical Room → `4` Abandoned Office → `13` Terror Hotel → `6` Lights Out → `9` Level Fun → `5` Poolrooms → `12` Level 79 Space Station.
-- Alternative ending: `8` Level 94 "Motion" (a door beside the station door at the end of the Poolrooms' Part 3, individual; or Level 79's UNKNOWN course). Both `12` and `8` are `ENDING_LEVELS`: finishing either ends the expedition and stops the leaderboard clock.
-- Secret detours: `6` Lights Out (also from a dark corridor in Level 1), `7` Level G (from Level 4).
+- Main route (`MAIN_LEVELS`): `0` → `1` (garage) → `2` (Pipe Dreams) → `3` Electrical Room → `4` Abandoned Office → `13` Terror Hotel → `6` Lights Out → `14` Levels 7 & 8 → `9` Level Fun → `5` Poolrooms → `12` Level 79 Space Station.
+- Alternative ending: `8` Level 94 "Motion" (a door beside the station door at the end of the Poolrooms' Part 3, voted like any exit; or Level 79's UNKNOWN course). Both `12` and `8` are `ENDING_LEVELS`: finishing either ends the expedition and stops the leaderboard clock.
+- `14` Levels 7 & 8 ("Thalassophobia" + "Cave Systems", one level played at once): the server splits the group between the ocean half and the caves half on arrival (`room.deepSides`, sent as `deepSides`/`deepSide`); shared puzzle state via `deep_action`/`deep_state`/`deep_event`. Plan in `levels/deepLayout.ts` (no `three`, imported by the server too); real heights via the `VerticalTerrain` interface (`levels/verticalTerrain.ts`, shared with the Poolrooms). See `docs/levels/level-7-8.md`.
+- Secret detour: `7` Level G (from Level 4). Its door is an exit in the group vote (`SECRET_EDGES` in `src/shared/route.ts`), not a solo jump. (Lights Out is no longer reachable from Level 1.)
 - Display names are "Level {n} - {Name}" with the Backrooms wiki number (Hotel shows as Level 5, Poolrooms as 37, FUN as "Level Fun") — from `hud.loc.*`/`radar.title.*` in `src/i18n`, never derived from the network id.
 - `10` (`LOBBY_LEVEL`) — the room lobby every game starts in; the host triggers `start_game` (optionally picking a level).
 
-**Network id ≠ content id.** `ProceduralMap` generates from a *content* id; `contentLevelFor()` maps network ids to it (e.g. Electrical Room 3→8, Poolrooms 5→7, Lights Out 6→3, Level G 7→4, Motion 8→94, FUN 9→11). Comments/branches inside `ProceduralMap.ts` often use content ids. `ProceduralMap.gridSizeForLevel(level)` and the level branches in `GameEngine.ts`/`ProceduralMap.ts` care about this. See `docs/levels/README.md`.
+**Network id ≠ content id.** `ProceduralMap` generates from a *content* id; `contentLevelFor()` maps network ids to it (e.g. Electrical Room 3→8, Poolrooms 5→7, Lights Out 6→3, Level G 7→4, Motion 8→94, FUN 9→11; Levels 7 & 8 are 14→14). Comments/branches inside `ProceduralMap.ts` often use content ids. `ProceduralMap.gridSizeForLevel(level)` and the level branches in `GameEngine.ts`/`ProceduralMap.ts` care about this. See `docs/levels/README.md`.
 
 ### Procedural generation is deterministic and seed-driven
 
@@ -68,7 +69,20 @@ Each client simulates its own physics/collision (`PlayerController.ts`) and send
 
 ### Networking message types
 
-The client/server protocol is a flat `{ type: ... }` JSON message set (join, update, players_snapshot, entities, world_event, box_push, levelg_code, entities_relocate, level_transition_request/level_transition, start_game, ball/ball_kick, chess_sit/chess_stand/chess_move/chess_resign/chess_new/chess_sync (server-validated lobby chess, `src/shared/chess.ts`), pchess_* (the lobby's second table, chess with power cards, `src/shared/powerChess.ts`; `pchess_state` is per-recipient so hands stay private), look/player_look (lobby wardrobe: suit colour, face, accessories from `src/shared/outfit.ts`), died, room_reset, ping/pong, chat). When adding a new message type, add server-side validation/sanitization for every field the client controls (see the existing `sanitize*`/`gridInt`/`finiteNumber` helpers in `server.ts`) — the server trusts nothing from a client message body.
+The client/server protocol is a flat `{ type: ... }` JSON message set (join, update, players_snapshot, entities (swimmers carry `y`), world_event, deep_action/deep_state/deep_event/deep_sync, box_push, levelg_code, entities_relocate, level_transition_request/exit_progress/exit_vote_result/level_transition, habits, traces_request/traces, start_game, ball/ball_kick, chess_sit/chess_stand/chess_move/chess_resign/chess_new/chess_sync (server-validated lobby chess, `src/shared/chess.ts`), pchess_* (the lobby's second table, chess with power cards, `src/shared/powerChess.ts`; `pchess_state` is per-recipient so hands stay private), look/player_look (lobby wardrobe: suit colour, face, accessories from `src/shared/outfit.ts`), died, room_reset, ping/pong, chat). When adding a new message type, add server-side validation/sanitization for every field the client controls (see the existing `sanitize*`/`gridInt`/`finiteNumber` helpers in `server.ts`) — the server trusts nothing from a client message body.
+
+### Run-to-run dynamics (`src/game/systems/`, `src/shared/`)
+
+What keeps the same seed from playing the same way twice. All of it reads/writes `ProceduralMap.dynamics` (`systems/dynamics.ts`), which `WanderingEntity` consults like the noise bus:
+
+- **Anomalies** (`shared/anomalies.ts`): 0–2 rule changes rolled from `(seed, level)` — a mob's sense swapped for a generic one (`mobs/perception.ts`), faster mobs, louder noise (`NoiseBus.gain`), faster sanity drain, a restless director. Pure and deterministic: every client computes and announces the same list; no protocol.
+- **Tension director** (`systems/director.ts`): world authority only. Quiet stretches end in a push (an idle, far-off entity moved unseen onto the group's path, preferring the `VisitTracker`'s most-walked cells); long chases end in a breather (`dynamics.pace` < 1). Only on levels listed in `GameEngine.directorAllowCell()`.
+- **Habits** (`shared/habits.ts`): the authority learns how the group plays (run/crouch/light/hide/talk) and streams `habits` to the server (kept per room, relayed, reset in the lobby). `habitSenseScale()` makes the matching sense reach further for every per-mob `sense()`.
+- **Voices are noise**: `update` frames carry `talking`/`sanity`; the authority emits `"voice"` noise for whoever is speaking on VOIP.
+- **Hallucinations** (`systems/hallucinations.ts`): local-only, per client (Math.random is fine here): fake teammates built from real teammates' looks, phantom radar blips, phantom footsteps, VOIP dropouts.
+- **Traces** (`shared/traces.ts`, `server/traces.ts`, `systems/traceMarkers.ts`): the server records where explorers died per level (persisted to `TRACES_FILE`, default `data/traces.json`); a client sends `traces_request` after loading a level and gets a few back to draw as dropped packs.
+
+`src/shared/route.test.ts` covers the vote/route rules and anomaly determinism: `npm run test:route`.
 
 ### Other notable pieces
 
