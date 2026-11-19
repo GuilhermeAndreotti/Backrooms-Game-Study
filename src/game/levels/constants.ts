@@ -23,11 +23,20 @@ export const LOBBY_LEVEL = 10;
 export const SPACE_LEVEL = 12;
 /** Displayed as Level 5. The Poolrooms keep their original network id. */
 export const HOTEL_LEVEL = 13;
+/**
+ * Levels 7 & 8 of the wiki, played as one level: "Thalassophobia" (the ocean
+ * under a concrete ceiling) and "Cave Systems" (the karst caves under its
+ * mountain), simultaneously — the group arrives split between them (see
+ * levels/deepLayout.ts). 7 and 8 are already Level G's and Level 94's network
+ * ids, so it is 14 on the wire and in ProceduralMap (contentLevelFor maps it to itself).
+ */
+export const DEEP_LEVEL = 14;
 
 /**
  * Main route after the lobby: Level 0 → 1 → 2 → 3 → 4 → 5 (Terror Hotel) →
- * 6 (Lights Out) → Level Fun → 37 (Poolrooms) → 79 (Space Station). The
- * Poolrooms also hide a door to Level 94, the route's alternative ending.
+ * 6 (Lights Out) → 7 & 8 (the ocean and the caves, one level) → Level Fun →
+ * 37 (Poolrooms) → 79 (Space Station). The Poolrooms also hide a door to
+ * Level 94, the route's alternative ending.
  */
 export const MAIN_LEVELS = [
   LEVEL_0,
@@ -37,6 +46,7 @@ export const MAIN_LEVELS = [
   ABANDONED_OFFICE_LEVEL,
   HOTEL_LEVEL,
   LIGHTS_OUT_LEVEL,
+  DEEP_LEVEL,
   FUN_LEVEL,
   POOLROOMS_LEVEL,
   // The Poolrooms' exit is a station door: the route ends in Level 79.

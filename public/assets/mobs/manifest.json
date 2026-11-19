@@ -171,6 +171,46 @@
       ],
       "bones": 13,
       "surfaces": 14
+    },
+    "TINY": {
+      "bytes": 1050456,
+      "triangles": [
+        13038,
+        7926,
+        5494
+      ],
+      "bones": 7,
+      "surfaces": 6
+    },
+    "THING": {
+      "bytes": 1141592,
+      "triangles": [
+        12372,
+        8928,
+        5510
+      ],
+      "bones": 3,
+      "surfaces": 3
+    },
+    "WRANGLER": {
+      "bytes": 481916,
+      "triangles": [
+        3388,
+        3388,
+        3388
+      ],
+      "bones": 11,
+      "surfaces": 4
+    },
+    "ARACHNID": {
+      "bytes": 624148,
+      "triangles": [
+        4840,
+        4840,
+        4840
+      ],
+      "bones": 10,
+      "surfaces": 2
     }
   }
 }

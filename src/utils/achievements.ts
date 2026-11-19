@@ -52,6 +52,20 @@ export const DEFAULT_ACHIEVEMENTS: Achievement[] = [
     unlocked: false,
   },
   {
+    id: "deep_entered",
+    title: "",
+    description: "",
+    iconName: "Compass",
+    unlocked: false,
+  },
+  {
+    id: "deep_abyss",
+    title: "",
+    description: "",
+    iconName: "Skull",
+    unlocked: false,
+  },
+  {
     id: "level_g_found",
     title: "",
     description: "",

@@ -94,7 +94,11 @@ test("four explorers share puzzles, late join, authority handoff, reset and the 
     for (const client of [b, c, d, e]) await client.wait("level_transition", m => m.level === 6);
     // Delayed Hotel updates cannot pull a player back after the server transition.
     b.move(HOTEL_RECEPTION, 13);
-    // Lights Out -> Level Fun -> Poolrooms -> Level 79.
+    // Lights Out -> Levels 7 & 8 (the group arrives split between the halves) -> Level Fun -> Poolrooms -> Level 79.
+    for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", exit: "main" });
+    const deep = await b.wait("level_transition", m => m.level === 14);
+    assert.deepEqual(new Set(Object.values(deep.deepSides as Record<string, number>)), new Set([7, 8]), "both halves get explorers");
+    for (const client of [c, d, e]) await client.wait("level_transition", m => m.level === 14);
     for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", level: 9 });
     for (const client of [b, c, d, e]) await client.wait("level_transition", m => m.level === 9);
     for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", level: 5 });
@@ -121,17 +125,38 @@ test("four explorers share puzzles, late join, authority handoff, reset and the 
   } finally { clients.forEach(c => c.ws.close()); }
 });
 
-for (const start of [1, 6]) test(`Lights Out preserves its ${start === 1 ? "secret" : "main"} route`, { timeout: 10000 }, async () => {
+test("Level 1's dark corridor no longer leads to Lights Out", { timeout: 10000 }, async () => {
   const c = new Client();
   try {
     await new Promise<void>((resolve, reject) => { c.ws.once("open", resolve); c.ws.once("error", reject); });
     c.send({ type: "join", create: true, name: "Route test" });
     await c.wait("joined");
-    c.send({ type: "start_game", level: start });
-    await c.wait("level_transition", m => m.level === start);
-    if (start === 1) c.move({ x: 10, z: 10 }, 6);
-    // The server chooses the destination from the route, not from a client guess.
-    c.send({ type: "level_transition_request", level: start === 1 ? 5 : 3 });
-    await c.wait("level_transition", m => m.level === (start === 1 ? 3 : 9));
+    c.send({ type: "start_game", level: 1 });
+    await c.wait("level_transition", m => m.level === 1);
+    c.move({ x: 10, z: 10 }, 1);
+    // Not an exit of Level 1 any more: the vote is refused outright.
+    c.send({ type: "level_transition_request", level: 6 });
+    await delay(400);
+    assert.equal(c.messages.filter(m => m.type === "exit_progress").length, 0);
+    c.send({ type: "level_transition_request", exit: "main" });
+    await c.wait("level_transition", m => m.level === 2);
+  } finally { c.ws.close(); }
+});
+
+test("Lights Out's way out leads to Levels 7 & 8", { timeout: 10000 }, async () => {
+  const c = new Client();
+  try {
+    await new Promise<void>((resolve, reject) => { c.ws.once("open", resolve); c.ws.once("error", reject); });
+    c.send({ type: "join", create: true, name: "Route test" });
+    await c.wait("joined");
+    c.send({ type: "start_game", level: 6 });
+    await c.wait("level_transition", m => m.level === 6);
+    // The server picks the destination from the route; a wrong guess is not an exit.
+    c.send({ type: "level_transition_request", level: 3 });
+    await delay(400);
+    assert.equal(c.messages.filter(m => m.type === "exit_progress").length, 0);
+    c.send({ type: "level_transition_request", exit: "main" });
+    const t = await c.wait("level_transition", m => m.level === 14);
+    assert.equal(Object.values(t.deepSides as Record<string, number>)[0], 7, "alone, you arrive in the ocean");
   } finally { c.ws.close(); }
 });

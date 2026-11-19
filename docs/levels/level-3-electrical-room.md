@@ -21,14 +21,13 @@ Posições (células): `(17,8)`, `(35,8)`, `(11,25)`, `(26,25)`, `(32,41)`.
 
 ## Mecânicas
 
-- **Teto baixo**: trechos do último setor têm corredores baixos; ande **agachado** (`Ctrl`/`C`) ou o jogo avisa *"O teto é baixo demais. Agache-se para passar."*
+- **Corredor de serviço**: o último trecho antes da porta de barras é um corredor branco e iluminado, de altura normal (não é preciso agachar).
 - **Matilha de Hounds**: os 8 cães ficam distribuídos pelo mapa. Hounds congelam sob o olhar direto — veja o [catálogo](../entities.md). Atenção às salas com vários.
 - Interagir com cada interruptor: `E` (*"Ligar interruptor"*).
 
 ## Dicas
 
 - Dividam os interruptores entre os jogadores, mas não deixem ninguém sozinho perto da matilha.
-- Cantos de corredor baixo são bons para observar o cão antes de entrar.
 
 ## Referências no código
 

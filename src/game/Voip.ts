@@ -54,6 +54,18 @@ export class Voip {
     this.sendSignal = sendSignal;
   }
 
+  /** 0..1: teammates' voices break up (low-sanity hallucination, see systems/hallucinations.ts). */
+  private distortion = 0;
+
+  public setDistortion(amount: number) {
+    this.distortion = Math.max(0, Math.min(1, amount));
+  }
+
+  /** The local mic is above the speaking threshold right now. */
+  public get isSpeaking(): boolean {
+    return this.speaking;
+  }
+
   public get isEnabled(): boolean {
     return this.enabled;
   }
@@ -238,7 +250,9 @@ export class Voip {
   /** Call every frame: sets each connected teammate's volume by distance, muted off-level. */
   public updateVolumes(
     px: number, pz: number, level: number,
-    remoteStates: Map<string, { x: number; z: number; level?: number }>
+    remoteStates: Map<string, { x: number; z: number; level?: number }>,
+    /** A teammate heard over a radio link regardless of distance (Levels 7 & 8's field radio). */
+    bridged?: (peerId: string) => boolean
   ) {
     this.peers.forEach((peer) => {
       if (!peer.audio) return;
@@ -248,7 +262,12 @@ export class Voip {
         return;
       }
       const dist = Math.hypot(r.x - px, r.z - pz);
-      peer.audio.volume = Math.max(0, Math.min(1, 1 - dist / AUDIBLE_RANGE));
+      let volume = Math.max(0, Math.min(1, 1 - dist / AUDIBLE_RANGE));
+      // Over the radio: always there, thin and crackling.
+      if (bridged?.(peer.id)) volume = Math.max(volume, Math.random() < 0.06 ? 0.15 : 0.55);
+      // A shaken mind hears the voices cut in and out, like a failing radio.
+      if (this.distortion > 0) volume *= Math.random() < this.distortion * 0.2 ? 0.04 : 1 - this.distortion * 0.35 * Math.random();
+      peer.audio.volume = volume;
     });
   }
 

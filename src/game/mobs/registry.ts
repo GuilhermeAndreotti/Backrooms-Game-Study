@@ -28,6 +28,7 @@ import { animation } from "./animation";
 import { townKing } from "./townKing";
 import { bellman } from "./bellman";
 import { deathmoth } from "./deathmoth";
+import { arachnid, thing, tiny, wrangler } from "./deepMobs";
 
 export const MOB_DEFS: Record<EntityType, MobDefinition> = {
   [EntityType.BELLMAN]: bellman,
@@ -47,4 +48,8 @@ export const MOB_DEFS: Record<EntityType, MobDefinition> = {
   [EntityType.ALIEN]: alien,
   [EntityType.ANIMATION]: animation,
   [EntityType.TOWN_KING]: townKing,
+  [EntityType.TINY]: tiny,
+  [EntityType.THING]: thing,
+  [EntityType.WRANGLER]: wrangler,
+  [EntityType.ARACHNID]: arachnid,
 };

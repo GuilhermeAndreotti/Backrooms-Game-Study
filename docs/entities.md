@@ -22,6 +22,7 @@ Elencos de [levels/registry.ts](../src/game/levels/registry.ts). "Estático" = p
 | Level G | bespoke | `FINGER_KING` |
 | Level 94 — Motion | bespoke | `TOWN_KING` (no trono desde o início), `ANIMATION` ×4 (só à noite) |
 | Level FUN | bespoke | nenhuma (cenas roteirizadas) |
+| Level 7 & 8 | estático, faixas de profundidade e coleiras | `TINY`, `THING` (mar); `WRANGLER`, `ARACHNID` ×5, `DEATHMOTH` ×2, `WRETCH` (cavernas) |
 
 ## Entidades
 
@@ -43,7 +44,22 @@ Elencos de [levels/registry.ts](../src/game/levels/registry.ts). "Estático" = p
 | `ALIEN` | [alien.ts](../src/game/mobs/alien.ts) | — | Patrulha corredores e cabines, caça a quem vê; **nunca entra em cabine durante a perseguição** | Esconda-se em cabines |
 | `BELLMAN` | [bellman.ts](../src/game/mobs/bellman.ts) | "Estou chamando atenção?" | Aparições intermitentes; corrida, demora e pressão podem provocar perseguição | Quebre a linha de visão e evite correr sem necessidade |
 | `DEATHMOTH` | [deathmoth.ts](../src/game/mobs/deathmoth.ts) | "Minha lanterna está atraindo algo?" | Mariposa de voo baixo; reage à luz até 6 m e à proximidade até 2 m, com linha de visão | Apague a lanterna e mantenha distância |
+| `TINY` | [deepMobs.ts](../src/game/mobs/deepMobs.ts) | "Estou fazendo barulho?" | Nadador pálido do mar superior (Luz do dia/Crepúsculo); caça pelo som perto de você; nunca desce abaixo do Crepúsculo nem alcança quem está mais fundo. Um estrondo perto dele o atordoa 8 s; os instrumentos das cavernas o atraem para longe | Silêncio, mergulhe fundo, bata num cano |
+| `THING` | [deepMobs.ts](../src/game/mobs/deepMobs.ts) | "Minha luz está me entregando?" | O fundo (Meia-noite/Abismo): a lanterna o atrai de longe; no escuro só acha quem está colado. Facho no rosto de perto o faz recuar 6 s. Não sobe acima do Crepúsculo | Lanterna apagada, ou facho na cara |
+| `WRANGLER` | [deepMobs.ts](../src/game/mobs/deepMobs.ts) | "Estou pisando forte?" | Serpente de rosto humano sorridente que atravessa a rocha entre as cavernas; sente passos; o chão treme perto dele. Não entra na água nem na Hollow Nest; invisível dentro da rocha | Agache, entre na água |
+| `ARACHNID` | [deepMobs.ts](../src/game/mobs/deepMobs.ts) | "Estou perto do ninho?" | Aranhas da Colmeia, presas a 4 células do ninho; não nadam | Contorne os ninhos, use a água |
 | `FINGER_KING` | [fingerKing.ts](../src/game/mobs/fingerKing.ts) | — | Exclusivo do Level G. Anuncia-se por **dedos arranhando paredes**; fica mais forte ao longo do nível, mas nunca passa de um corredor em disparada (a corrida final é vencível). Se você o encara de perto, ele **encara de volta** e então ataca | Esconda-se em armários, agachado |
+
+## Dinâmica entre partidas
+
+O mesmo nível não joga igual duas vezes ([src/game/systems/](../src/game/systems/)):
+
+- **Anomalias** ([anomalies.ts](../src/shared/anomalies.ts)): 0 a 2 por nível, sorteadas pelo seed da sala. Exemplo: o `HOUND` passa a atacar quando encarado (componente `gazeTrigger` de [perception.ts](../src/game/mobs/perception.ts)) em vez de congelar. Só valem para mobs do caminho genérico de `sense()` (Level 1 e Electrical Room); nunca para Vigia, Alien, Finger King ou a cidade.
+- **Diretor de tensão** ([director.ts](../src/game/systems/director.ts)): depois de uma calmaria longa, move um monstro ocioso e distante para o caminho do grupo, fora da vista de todos, de preferência nas células por onde o grupo mais passa. Depois de uma perseguição longa, desacelera os monstros por alguns segundos.
+- **Hábitos** ([habits.ts](../src/shared/habits.ts)): correr, lanterna acesa e (com metade do efeito) andar agachado, quando viram hábito do grupo, aumentam o alcance dos sentidos de todas as entidades.
+- **Voz**: falar no VOIP de proximidade faz barulho no `NoiseBus` — `CLUMP`, `ECO` e qualquer mob com o sentido `hearing` ouvem.
+- **Alucinações** ([hallucinations.ts](../src/game/systems/hallucinations.ts)): com sanidade baixa, cada jogador vê coisas só dele — um colega falso (cópia de um colega real) que some quando encarado, contatos falsos no radar, passos atrás de você, vozes do rádio picotando.
+- **Vestígios**: onde exploradores de qualquer sala morreram, outras expedições encontram mochilas abandonadas.
 
 ## Super-Guard (global)
 

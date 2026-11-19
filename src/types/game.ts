@@ -30,6 +30,12 @@ export interface RemotePlayer {
   monsterSkin?: string;
   /** Level FUN: the puzzle item this explorer carries ("p1:<n>"/"p3:<n>"), or "" for none. Server-owned. */
   held?: string;
+  /** Speaking on proximity voice: the entities can hear it. */
+  talking?: boolean;
+  /** 0..1, as reported by them (the tension director paces by it). */
+  sanity?: number;
+  /** The exit they voted for while waiting at it (src/shared/route.ts). */
+  exitChoice?: number | null;
 }
 
 export type DeathAction = 'current_level' | 'level_0' | 'lobby';

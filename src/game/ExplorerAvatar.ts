@@ -76,6 +76,8 @@ export function buildExplorerAvatar({ name, suitColor, face, monsterSkin, outfit
   }
 
   const tagTexture = new THREE.CanvasTexture(canvas);
+  // A colour texture: on the filmic levels an untagged one comes out washed out (see CLAUDE.md, colour pipeline).
+  tagTexture.colorSpace = THREE.SRGBColorSpace;
   const tagMaterial = new THREE.SpriteMaterial({ map: tagTexture, depthTest: false, depthWrite: false });
   const tagSprite = new THREE.Sprite(tagMaterial);
   tagSprite.position.set(0, 1.75, 0);
