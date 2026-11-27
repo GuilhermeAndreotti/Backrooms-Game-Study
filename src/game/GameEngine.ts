@@ -283,6 +283,8 @@ function levelGrade(level: number): { filmic: boolean; exposure: number } {
     // Its darkness used to come from the raw linear output; keep it that dark.
     case LIGHTS_OUT_LEVEL: return { filmic: true, exposure: 0.3 };
     case LEVEL_G: return { filmic: true, exposure: 0.85 };
+    // Levels 7 & 8: a sea in broad daylight over caves lit by lanterns.
+    case DEEP_LEVEL: return { filmic: true, exposure: 1.0 };
     default: return { filmic: false, exposure: 1 };
   }
 }
@@ -4521,6 +4523,7 @@ export class GameEngine {
     const director = new DeepDirector(world, {
       audio: this.audio,
       scene: this.scene,
+      camera: this.camera,
       map: () => this.map,
       player: () => this.player,
       ripples: () => this.ripples,
@@ -4590,13 +4593,14 @@ export class GameEngine {
     return !!mine && !!theirs && mine !== theirs;
   }
 
-  /** Levels 7 & 8's reach rules: the swimmers by depth band, the cave mobs never into the water. */
+  /** Levels 7 & 8's reach rules: the swimmers in the sea by depth band, the cave mobs on dry cave floor only. */
   private deepCanCatch(entity: WanderingEntity): boolean {
     const eye = this.player.position.y;
-    if (entity.type === EntityType.TINY) return eye > TWILIGHT_BOTTOM - 0.5 && Math.abs(eye - entity.mesh.position.y) < 3;
-    if (entity.type === EntityType.THING) return eye < TWILIGHT_BOTTOM + 0.5 && Math.abs(eye - entity.mesh.position.y) < 3.5;
     const cell = deepCellAt(Math.floor(this.player.position.x / DEEP_CELL), Math.floor(this.player.position.z / DEEP_CELL));
-    return !!cell && cell.half === 8 && cell.water === null && cell.kind !== "camp";
+    if (!cell) return false;
+    if (entity.type === EntityType.TINY) return cell.half === 7 && eye > TWILIGHT_BOTTOM - 0.5 && Math.abs(eye - entity.mesh.position.y) < 3;
+    if (entity.type === EntityType.THING) return cell.half === 7 && eye < TWILIGHT_BOTTOM + 0.5 && Math.abs(eye - entity.mesh.position.y) < 3.5;
+    return cell.half === 8 && cell.water === null && cell.kind !== "camp";
   }
 
   /** Levels 7 & 8's residents: the static roster, then each spider leashed to its nest. */

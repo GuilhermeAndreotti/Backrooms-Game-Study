@@ -38,7 +38,7 @@ export const waterUniforms = {
   uReflect: { value: new THREE.Color(0xbfd6cf) },
 };
 
-export type WaterKind = "clear" | "toxic" | "shallow" | "deep";
+export type WaterKind = "clear" | "toxic" | "shallow" | "deep" | "ocean";
 
 const WAVE_GLSL = /* glsl */ `
 uniform float uTime;
@@ -86,6 +86,8 @@ const WATER_LOOK: Record<WaterKind, { color: number; emissive: number; emissiveI
   shallow: { color: 0x3b8f7a, emissive: 0x123f36, emissiveIntensity: 0.16, clarity: 0.5, deep: "0.02, 0.08, 0.07" },
   // Part 3: dark, deep water you can't see the bottom of.
   deep: { color: 0x1d5a66, emissive: 0x06262c, emissiveIntensity: 0.14, clarity: 0.66, deep: "0.008, 0.04, 0.05" },
+  // Level 7's open ocean by day: bright turquoise, and from below a lit blue instead of black.
+  ocean: { color: 0x0e5a74, emissive: 0x05394a, emissiveIntensity: 0.3, clarity: 0.78, deep: "0.07, 0.32, 0.4" },
 };
 
 /** Transparent water whose surface swells and ripples; see the file comment. */
@@ -141,6 +143,34 @@ export function createWaterMaterial(kind: WaterKind | boolean): THREE.MeshStanda
         #include <opaque_fragment>`);
   };
   mat.customProgramCacheKey = () => `pool-water-v2-${k}`;
+  return mat;
+}
+
+/**
+ * Adds caustics to any standard material: dancing light on whatever lies
+ * under a water surface at world height `surfaceY`, brightest just below it
+ * and fading over the first ten-odd metres of depth. The water above also
+ * absorbs: the deeper a surface lies, the less light (and the bluer) it
+ * gets back, wherever it's seen from. Dry surfaces get neither.
+ */
+export function withCaustics(mat: THREE.MeshStandardMaterial, surfaceY: number, cacheKey: string): THREE.MeshStandardMaterial {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = waterUniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWaterWorld;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${CAUSTIC_GLSL}`)
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+        float below = ${surfaceY.toFixed(2)} - vWaterWorld.y;
+        float under = smoothstep(0.0, 0.3, below) * exp(-max(below, 0.0) * 0.16);
+        totalEmissiveRadiance += vec3(0.16, 0.30, 0.32) * caustic(vWaterWorld.xz * 0.45) * under;`)
+      .replace("#include <opaque_fragment>", `
+        float absorbed = 1.0 - exp(-max(below, 0.0) * 0.075);
+        outgoingLight = mix(outgoingLight, outgoingLight * vec3(0.16, 0.42, 0.52) + vec3(0.0, 0.035, 0.06), absorbed);
+        #include <opaque_fragment>`);
+  };
+  mat.customProgramCacheKey = () => `caustics-v2-${cacheKey}`;
   return mat;
 }
 

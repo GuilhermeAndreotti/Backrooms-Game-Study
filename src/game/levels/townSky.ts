@@ -234,6 +234,11 @@ export class TownSky {
     this.hemi.intensity = s.fill;
   }
 
+  /** Hides or shows the dome alone (its lights stay in the scene, so no shader recompiles). */
+  setDomeVisible(visible: boolean) {
+    this.mesh.visible = visible;
+  }
+
   /** Indoors the sky and its lights still exist, they just don't reach in as strongly. */
   setIndoors(k: number) {
     this.sun.intensity *= 1 - 0.85 * k;

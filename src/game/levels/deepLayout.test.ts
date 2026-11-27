@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import {
   CAVE_EXIT, CHARGER_SPOT, DEEP_GRID, HATCH, INSTRUMENTS, LADDER_SPOT, NESTS, PIPE_RING, RADIO_SPOT, ROPE_LADDER,
   SPAWN_7, SPAWN_8, SUMP_GATE, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, VALVES, TIDE_HIGH, TIDE_LOW, GALLERY_ROOF,
-  deepCellAt, deepEntityMayEnter, setTideLevel, tideLevel, type DeepCell,
+  deepCellAt, deepCellCenter, deepEntityMayEnter, deepInOcean, setTideLevel, tideLevel, type DeepCell,
 } from "./deepLayout";
 
 const STEP = 0.5;
@@ -112,4 +112,20 @@ test("who may go where", () => {
   assert.ok(!deepEntityMayEnter("WRANGLER", 63, 10), "the camp is safe from the Wrangler");
   assert.ok(deepEntityMayEnter("WRANGLER", 75, 40), "the Wrangler burrows through the rock between caves");
   assert.ok(!deepEntityMayEnter("DEATHMOTH", 63, 10), "nothing hunts in the camp");
+});
+
+test("the sump's wheels are mounted on walls", () => {
+  const cave = deepCellAt(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz);
+  assert.ok(cave && cave.half === 8 && cave.water === null, "the cave wheel stands on dry cave floor");
+  assert.equal(deepCellAt(SUMP_WHEEL_CAVE.gx - 1, SUMP_WHEEL_CAVE.gz), undefined, "with rock to its west, where it's drawn");
+  assert.equal(deepCellAt(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz)?.kind, "tunnel");
+  assert.equal(deepCellAt(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz - 1)?.kind !== "tunnel", true, "the sea wheel is on the tunnel's north wall");
+});
+
+test("which half counts as the ocean (the swimmers' prey)", () => {
+  const at = (c: { gx: number; gz: number }) => deepCellCenter(c.gx, c.gz);
+  assert.ok(deepInOcean(at(SPAWN_7).x, at(SPAWN_7).z), "the entrance room");
+  assert.ok(deepInOcean(at(PIPE_RING).x, at(PIPE_RING).z), "the pipe ring");
+  assert.ok(!deepInOcean(at(SPAWN_8).x, at(SPAWN_8).z), "the caves are deep, but not the sea");
+  assert.ok(!deepInOcean(at({ gx: 79, gz: 47 }).x, at({ gx: 79, gz: 47 }).z), "nor is the tidal gallery");
 });

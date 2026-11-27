@@ -28,7 +28,7 @@ import { EntityType } from "../../shared/entityTypes";
 import { bake, teeth } from "./anatomy";
 import { anatomicalEye } from "./eyes";
 import type { MobDefinition, MobSenseCtx } from "./types";
-import { TWILIGHT_BOTTOM, deepCellAt, DEEP_CELL } from "../levels/deepLayout";
+import { TWILIGHT_BOTTOM, deepCellAt, deepInOcean, DEEP_CELL } from "../levels/deepLayout";
 
 const EYE = 1.6;
 const dir = new THREE.Vector3();
@@ -104,7 +104,8 @@ export const tiny: MobDefinition = {
    * than the Twilight zone isn't prey (the director keeps it from swimming down).
    */
   sense(c) {
-    if ((c.playerY ?? 0) < TWILIGHT_BOTTOM) return { chasing: false, speed: 1.0, scratch: Math.max(0, c.scratch - c.delta) };
+    // Only prey in its own water: not in the caves (their floor is deep, but it isn't the sea), not below the Twilight.
+    if (!deepInOcean(c.playerX, c.playerZ) || (c.playerY ?? 0) < TWILIGHT_BOTTOM) return { chasing: false, speed: 1.0, scratch: Math.max(0, c.scratch - c.delta) };
     const bus = c.noiseBus;
     let heard = false;
     if (bus && c.distanceMeters < 34) {
@@ -171,7 +172,7 @@ export const thing: MobDefinition = {
    */
   sense(c) {
     const recoil = Math.max(0, c.scratch - c.delta);
-    if ((c.playerY ?? 0) > TWILIGHT_BOTTOM) return { chasing: false, speed: 0.9, scratch: recoil };
+    if (!deepInOcean(c.playerX, c.playerZ) || (c.playerY ?? 0) > TWILIGHT_BOTTOM) return { chasing: false, speed: 0.9, scratch: recoil };
     if (c.isFlashlightOn && c.distanceMeters < 10 && lookedAt(c, c.entityPos.x, c.entityPos.y, c.entityPos.z, 0.88)) {
       return { chasing: false, speed: 1.8, scratch: 6, agitated: true };
     }

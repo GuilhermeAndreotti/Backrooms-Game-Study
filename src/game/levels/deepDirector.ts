@@ -2,14 +2,15 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Levels 7 & 8's game logic that isn't geometry (deepWorld.ts) or a mob's
- * senses (mobs/deepMobs.ts), kept out of GameEngine:
+ * Levels 7 & 8's game logic that isn't geometry (deepWorld.ts), light
+ * (deepAtmosphere.ts) or a mob's senses (mobs/deepMobs.ts), kept out of
+ * GameEngine:
  *
  *  - The two halves at once: which one this explorer is in, the objective for
  *    it, and the field radio that lets the halves hear each other.
  *  - The ocean: breath that runs out faster the deeper you are, the cold, the
- *    zones announced as you sink through them, the dark of Midnight, and the
- *    Abyss — stay too deep and you black out and come to in the caves.
+ *    zones announced as you sink through them, and the Abyss — stay too deep
+ *    and you black out and come to in the caves.
  *  - The caves: a weak flashlight on a draining battery (the camp recharges
  *    it), bad air, the Hands of Tar, and the tide in the gallery.
  *  - The shared puzzle, all room state through the server (deep_action /
@@ -34,23 +35,28 @@ import type { WanderingEntity } from "../WanderingEntity";
 import type { WaterRipples } from "../Water";
 import { EntityType } from "../../shared/entityTypes";
 import type { DeepWorld } from "./deepWorld";
+import { DeepAtmosphere, type Atmosphere, type DeepPlace } from "./deepAtmosphere";
 import {
   CHARGER_SPOT, DEEP_CELL, INSTRUMENTS, LADDER_SPOT, LURE_SPOT, MIDNIGHT_BOTTOM, PIPE_RING, RADIO_SPOT, RING_PILLARS,
   SPAWN_8, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, TWILIGHT_BOTTOM, VALVES, VALVE_Y, CAVE_Y,
-  deepCellAt, deepZoneAt, setTideLevel, tideLevel, tidePhase, type DeepZone,
+  deepCellAt, deepZoneAt, setTideLevel, tideLevel, tidePhase, type DeepCell, type DeepZone,
 } from "./deepLayout";
 
 /** Seconds of air near the surface; each zone below spends it faster. */
 const BREATH_SECONDS = 55;
 const ZONE_BREATH: Record<DeepZone, number> = { air: 1, daylight: 1, twilight: 1.3, midnight: 1.75, abyss: 3 };
+/** The caves' flooded pool and gallery: cold, but not the deep sea. */
+const CAVE_BREATH = 1.2;
 const BREATH_REFILL = 2.6;
 const DROWN_SECONDS = 4.5;
 /** Seconds you can stay in the Abyss before it takes you. */
 const ABYSS_SECONDS = 3;
 /** Seconds of flashlight a full battery gives in the caves. */
-const BATTERY_SECONDS = 210;
+const BATTERY_SECONDS = 360;
 /** Seconds in a tar pool before the hands drag you under. */
 const TAR_SECONDS = 2.4;
+/** Where the Abyss leaves you: cave cells along the 9th Road. */
+const ABYSS_WAKE: [number, number][] = [[63, 26], [79, 33], [71, 24], [79, 38]];
 
 export type DeepAction = "ladder" | "valve" | "sump" | "instrument" | "radio";
 
@@ -68,6 +74,7 @@ export interface DeepState {
 export interface DeepHost {
   audio: AudioManager;
   scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
   map(): ProceduralMap;
   player(): PlayerController;
   ripples(): WaterRipples | null;
@@ -87,58 +94,57 @@ export interface DeepHost {
   shake(amount: number): void;
 }
 
-interface Atmosphere { ambient: THREE.Color; intensity: number; fog: THREE.Color; density: number }
-
-/** Light and haze per place: the dim natural light over the water, the black deep, the caves. */
-const LOOK: Record<"surface" | DeepZone | "cave", { ambient: number; intensity: number; fog: number; density: number }> = {
-  surface: { ambient: 0x9aa4a6, intensity: 0.9, fog: 0x4a5558, density: 0.018 },
-  air: { ambient: 0x9aa4a6, intensity: 0.9, fog: 0x4a5558, density: 0.018 },
-  daylight: { ambient: 0x5f8c96, intensity: 0.7, fog: 0x1f4a52, density: 0.07 },
-  twilight: { ambient: 0x2a4a63, intensity: 0.35, fog: 0x0b1f2e, density: 0.1 },
-  midnight: { ambient: 0x0a1018, intensity: 0.08, fog: 0x010204, density: 0.14 },
-  abyss: { ambient: 0x050608, intensity: 0.03, fog: 0x000000, density: 0.2 },
-  cave: { ambient: 0x3a342c, intensity: 0.16, fog: 0x07060a, density: 0.06 },
-};
+const cellCenter = (gx: number, gz: number) => ({ x: (gx + 0.5) * DEEP_CELL, z: (gz + 0.5) * DEEP_CELL });
 
 export class DeepDirector {
   private state: DeepState = { ladder: false, valves: [], sumpOpen: false, radio: false, elapsed: 0, lure: 0 };
+  private readonly atmos: DeepAtmosphere;
+  private readonly viewer = new THREE.Vector3();
+  private readonly place: DeepPlace = { half: 7, eye: 0, submerged: false };
+  private placed = false;
+
+  // Breath and the deep
   breath = 1;
+  underwater = 0;
+  airDanger = 0;
   private drowning = 0;
   private abyssTimer = 0;
   private pulseTimer = 0;
-  underwater = 0;
-  airDanger = 0;
-  private lastDry = new THREE.Vector3();
+  private breathShown = false;
+  private wasHeld = false;
+  private readonly lastDry = new THREE.Vector3();
   private hasDry = false;
+
+  // The caves
   private battery = 1;
   private batteryWarned = 1;
   private tarTimer = 0;
   private gasNotice = 0;
+
+  // Notices, sounds, objective
   private readonly seen = new Set<string>();
-  private breathShown = false;
-  private wasHeld = false;
   private wakeNotice = "";
   private wakeTimer = 0;
   private bangCooldown = 0;
   private rumbleTimer = 0;
   private ambienceTimer = 8;
   private lastObjective: string | null = null;
-  private readonly look: Atmosphere;
   /** Valve wheels being cranked (index -> seconds left), predicted locally. */
-  private cranking = new Map<number, number>();
+  private readonly cranking = new Map<number, number>();
 
   constructor(private readonly world: DeepWorld, private readonly host: DeepHost) {
     host.scene.add(world.root);
-    const l = LOOK.surface;
-    this.look = { ambient: new THREE.Color(l.ambient), intensity: l.intensity, fog: new THREE.Color(l.fog), density: l.density };
+    this.atmos = new DeepAtmosphere(host.scene, host.camera);
     this.applyState(this.state);
   }
 
   dispose() {
     this.world.root.removeFromParent();
+    this.atmos.dispose();
     this.host.breath(null);
     this.host.objective(null);
     this.host.audio.setUnderwater(0);
+    if (this.wasHeld) this.host.audio.holdBreath(false);
   }
 
   // -------------------------------------------------------------------
@@ -166,16 +172,15 @@ export class DeepDirector {
 
   /** An instrument rang somewhere in the caves (every client hears the rock carry it). */
   instrumentRang(index: number) {
-    this.world.flashInstrument(index);
-    const p = this.host.player().position;
     const ins = INSTRUMENTS[index];
     if (!ins) return;
-    const x = (ins.gx + 0.5) * DEEP_CELL, z = (ins.gz + 0.5) * DEEP_CELL;
-    const d = Math.hypot(p.x - x, p.z - z);
+    this.world.flashInstrument(index);
+    const p = this.host.player().position;
+    const c = cellCenter(ins.gx, ins.gz);
     const inOcean = this.half(p.x, p.z) === 7;
     // In the caves you hear it ring; in the ocean, far off, through the mountain.
-    this.host.audio.playTownSound("bell", 0, inOcean ? 0.35 : Math.max(0.15, 1 - d / 60));
-    if (inOcean && !this.seen.has("lure")) { this.seen.add("lure"); this.host.notify(t("deep.lureHeard")); }
+    this.host.audio.playTownSound("bell", 0, inOcean ? 0.35 : Math.max(0.15, 1 - Math.hypot(p.x - c.x, p.z - c.z) / 60));
+    if (inOcean) this.once("lure", "deep.lureHeard");
   }
 
   get radioOn(): boolean { return this.state.radio; }
@@ -185,20 +190,59 @@ export class DeepDirector {
     return deepCellAt(Math.floor(x / DEEP_CELL), Math.floor(z / DEEP_CELL))?.half;
   }
 
+  /** Ambient light, fog colour and density for GameEngine's atmosphere pass. */
+  atmosphere(): Readonly<Atmosphere> { return this.atmos.atmosphere(); }
+
+  /** How much of the flashlight works here: a weaker lamp in the caves, nothing on a dead battery. */
+  flashlightFactor(): { intensity: number; range: number } {
+    const p = this.host.player().position;
+    if (this.half(p.x, p.z) !== 8) return { intensity: 1, range: 1 };
+    if (this.battery <= 0) return { intensity: 0, range: 0.4 };
+    // Flickering as it dies.
+    const dying = this.battery < 0.15 && Math.random() < 0.08 ? 0.25 : 1;
+    return { intensity: 0.8 * dying, range: 0.85 };
+  }
+
   // -------------------------------------------------------------------
   // Per frame
   // -------------------------------------------------------------------
 
   update(delta: number) {
-    const map = this.host.map();
     const player = this.host.player();
     const { x, z } = player.position;
     const eye = player.position.y;
-    const gx = Math.floor(x / DEEP_CELL), gz = Math.floor(z / DEEP_CELL);
-    const cell = deepCellAt(gx, gz);
+    const cell = deepCellAt(Math.floor(x / DEEP_CELL), Math.floor(z / DEEP_CELL));
+    const half = cell?.half ?? 7;
     const active = !this.host.inactive();
 
-    // --- The tide (shared clock) and the moving parts ------------------
+    this.updateSharedClock(delta);
+    if (cell && active) this.announce(cell, eye, player.submerged);
+    this.updateBreath(delta, cell, eye, active);
+    this.updateHazards(delta, cell, active);
+    this.updateBattery(delta, half, active);
+    this.updateWater(delta, eye);
+
+    if (this.wakeTimer > 0) {
+      this.wakeTimer -= delta;
+      if (this.wakeTimer <= 0 && this.wakeNotice) this.host.notify(t(this.wakeNotice as "deep.wake"));
+    }
+    if (this.bangCooldown > 0) this.bangCooldown -= delta;
+
+    this.place.half = half;
+    this.place.eye = eye;
+    this.place.submerged = player.submerged;
+    this.host.camera.getWorldPosition(this.viewer);
+    if (!this.placed) { this.atmos.snap(this.place, this.viewer); this.placed = true; }
+    else this.atmos.update(delta, this.place, this.viewer);
+
+    this.updateWrangler(delta);
+    this.updateAmbience(delta, half, player.submerged);
+    this.updateObjective(half);
+    if (this.host.authority()) this.driveSwimmers();
+  }
+
+  /** The tide (a shared clock) and the moving parts. */
+  private updateSharedClock(delta: number) {
     this.state.elapsed += delta;
     if (this.state.lure > 0) this.state.lure = Math.max(0, this.state.lure - delta);
     const drained = this.state.valves.length >= VALVES.length;
@@ -210,22 +254,26 @@ export class DeepDirector {
       this.world.turnValve(i, delta);
       if (left - delta <= 0) this.cranking.delete(i); else this.cranking.set(i, left - delta);
     }
+  }
 
-    // --- Where you are -------------------------------------------------
-    if (cell && active) this.announce(cell.half, cell.kind, eye, player.submerged);
-
-    // --- Breath --------------------------------------------------------
+  private updateBreath(delta: number, cell: DeepCell | undefined, eye: number, active: boolean) {
+    const player = this.host.player();
+    const map = this.host.map();
+    const { x, z } = player.position;
+    const ocean = cell?.half === 7;
     const zone = deepZoneAt(eye);
     const under = player.submerged && active;
     if (under) {
-      const rate = (player.state === "running" ? 1.5 : player.state === "idle" ? 0.8 : 1) * ZONE_BREATH[zone];
+      const pace = player.state === "running" ? 1.5 : player.state === "idle" ? 0.8 : 1;
+      const rate = pace * (ocean ? ZONE_BREATH[zone] : CAVE_BREATH);
       this.breath = Math.max(0, this.breath - (delta * rate) / BREATH_SECONDS);
     } else {
       this.breath = Math.min(1, this.breath + delta / BREATH_REFILL);
       this.drowning = 0;
     }
     if (under !== this.wasHeld) { this.host.audio.holdBreath(under); this.wasHeld = under; }
-    if (!player.swimming && !player.climbing && map.waterSurfaceAt(x, z) === null && cell && cell.kind !== "tar" && cell.kind !== "gas") {
+    // The last dry ground you stood on: where running out of air leaves you.
+    if (cell && !player.swimming && !player.climbing && map.waterSurfaceAt(x, z) === null && cell.kind !== "tar" && cell.kind !== "gas") {
       this.lastDry.set(x, 0, z);
       this.hasDry = true;
     }
@@ -233,8 +281,8 @@ export class DeepDirector {
       this.drowning += delta;
       if (this.drowning >= DROWN_SECONDS) this.blackOut("drown");
     }
-    // --- The Abyss -----------------------------------------------------
-    if (active && zone === "abyss" && cell?.half === 7) {
+    // The Abyss.
+    if (active && ocean && zone === "abyss") {
       this.abyssTimer += delta;
       this.host.shake(0.01 + this.abyssTimer * 0.01);
       if (this.abyssTimer >= ABYSS_SECONDS) this.blackOut("abyss");
@@ -250,12 +298,15 @@ export class DeepDirector {
     }
     const show = under || this.breath < 0.98;
     if (show || this.breathShown) { this.host.breath(show ? this.breath : null); this.breathShown = show; }
-
-    // --- Cold, bad air, tar --------------------------------------------
-    if (active && cell?.half === 7 && map.waterSurfaceAt(x, z) !== null && (player.swimming || player.submerged)) {
-      // The water is cold enough to wear you down the longer you stay in it.
+    // The sea is cold enough to wear you down the longer you stay in it.
+    if (active && ocean && map.waterSurfaceAt(x, z) !== null && (player.swimming || player.submerged)) {
       this.host.drainSanity(0.0035 * (zone === "midnight" || zone === "abyss" ? 1.6 : 1) * delta);
     }
+  }
+
+  /** Bad air and the Hands of Tar. */
+  private updateHazards(delta: number, cell: DeepCell | undefined, active: boolean) {
+    const player = this.host.player();
     if (active && cell?.kind === "gas") {
       this.host.drainSanity(0.012 * delta);
       player.stamina = Math.max(0, player.stamina - 0.12 * delta);
@@ -270,24 +321,31 @@ export class DeepDirector {
       if (this.tarTimer >= TAR_SECONDS) {
         this.tarTimer = 0;
         this.host.audio.playEntityCatchSound(0.5);
-        this.wake("deep.tarWake", (SPAWN_8.gx + 0.5) * DEEP_CELL, (SPAWN_8.gz + 0.5) * DEEP_CELL, 0.25);
+        const at = cellCenter(SPAWN_8.gx, SPAWN_8.gz);
+        this.wake("deep.tarWake", at.x, at.z, 0.25);
       }
     } else {
       this.tarTimer = Math.max(0, this.tarTimer - delta);
     }
+  }
 
-    // --- The battery (caves only: the ocean's dark is the point) --------
-    if (cell?.half === 8 && player.isFlashlightOn && active) {
-      this.battery = Math.max(0, this.battery - delta / BATTERY_SECONDS);
-      for (const mark of [0.5, 0.2, 0]) {
-        if (this.battery <= mark && this.batteryWarned > mark) {
-          this.batteryWarned = mark;
-          this.host.notify(t(mark === 0 ? "deep.batteryDead" : "deep.batteryLow", { n: Math.round(mark * 100) }));
-        }
+  /** The flashlight's battery drains in the caves only (the ocean's dark is the point). */
+  private updateBattery(delta: number, half: 7 | 8, active: boolean) {
+    if (half !== 8 || !active || !this.host.player().isFlashlightOn) return;
+    this.battery = Math.max(0, this.battery - delta / BATTERY_SECONDS);
+    for (const mark of [0.5, 0.2, 0]) {
+      if (this.battery <= mark && this.batteryWarned > mark) {
+        this.batteryWarned = mark;
+        this.host.notify(t(mark === 0 ? "deep.batteryDead" : "deep.batteryLow", { n: Math.round(mark * 100) }));
       }
     }
+  }
 
-    // --- Under water: picture and sound --------------------------------
+  /** Under water: the muffled sound, bubbles, and the noise a diver makes. */
+  private updateWater(delta: number, eye: number) {
+    const player = this.host.player();
+    const map = this.host.map();
+    const { x, z } = player.position;
     this.underwater += ((player.submerged ? 1 : 0) - this.underwater) * Math.min(1, delta * 8);
     this.host.audio.setUnderwater(this.underwater);
     if (player.submerged && Math.random() < delta * 1.4) {
@@ -295,48 +353,32 @@ export class DeepDirector {
       this.host.ripples()?.bubble(x, eye - 0.1, z, surface, 2);
       this.host.noise(x, z, 0.12, "water");
     }
-
-    if (this.wakeTimer > 0) {
-      this.wakeTimer -= delta;
-      if (this.wakeTimer <= 0 && this.wakeNotice) this.host.notify(t(this.wakeNotice as "deep.wake"));
-    }
-    if (this.bangCooldown > 0) this.bangCooldown -= delta;
-
-    this.updateLook(delta, cell?.half === 8 ? "cave" : player.submerged ? zone : "surface");
-    this.updateWrangler(delta);
-    this.updateAmbience(delta, cell?.half ?? 7, player.submerged);
-    this.updateObjective(cell?.half ?? 7);
-    if (this.host.authority()) this.driveSwimmers(delta);
   }
 
-  /** 0..1: how much of the flashlight works here (a weak lamp in the caves, nothing on a dead battery). */
-  flashlightFactor(): { intensity: number; range: number } {
-    const p = this.host.player().position;
-    if (this.half(p.x, p.z) !== 8) return { intensity: 1, range: 1 };
-    if (this.battery <= 0) return { intensity: 0, range: 0.4 };
-    // The wiki's 12 lumens instead of 100: a fraction of the beam, flickering as it dies.
-    const dying = this.battery < 0.15 && Math.random() < 0.08 ? 0.2 : 1;
-    return { intensity: 0.42 * dying, range: 0.55 };
+  private once(key: string, msg: Parameters<typeof t>[0]) {
+    if (this.seen.has(key)) return;
+    this.seen.add(key);
+    this.host.notify(t(msg));
   }
 
-  private announce(half: 7 | 8, kind: string, eye: number, submerged: boolean) {
-    const once = (k: string, msg: Parameters<typeof t>[0]) => { if (!this.seen.has(k)) { this.seen.add(k); this.host.notify(t(msg)); } };
-    if (half === 7) {
-      if (kind === "room") once("room", "deep.room");
+  private announce(cell: DeepCell, eye: number, submerged: boolean) {
+    const kind = cell.kind;
+    if (cell.half === 7) {
+      if (kind === "room") this.once("room", "deep.room");
       if (submerged) {
         const zone = deepZoneAt(eye);
-        if (zone === "twilight") once("twilight", "deep.zoneTwilight");
-        if (zone === "midnight") once("midnight", "deep.zoneMidnight");
-        if (zone === "abyss") once("abyss", "deep.zoneAbyss");
-      } else if (kind === "sea") once("sea", "deep.zoneDaylight");
-      if (kind === "island") once("island", "deep.island");
-      if (kind === "platform") once("ring", "deep.ring");
+        if (zone === "twilight") this.once("twilight", "deep.zoneTwilight");
+        if (zone === "midnight") this.once("midnight", "deep.zoneMidnight");
+        if (zone === "abyss") this.once("abyss", "deep.zoneAbyss");
+      } else if (kind === "sea") this.once("sea", "deep.zoneDaylight");
+      if (kind === "island") this.once("island", "deep.island");
+      if (kind === "platform") this.once("ring", "deep.ring");
     } else {
-      once("caves", "deep.caves");
-      if (kind === "camp") once("camp", "deep.camp");
-      if (kind === "lane") once("lane", "deep.lane");
-      if (kind === "hive") once("hive", "deep.hive");
-      if (kind === "gallery" || kind === "stairs") once("gallery", "deep.gallery");
+      this.once("caves", "deep.caves");
+      if (kind === "camp") this.once("camp", "deep.camp");
+      if (kind === "lane") this.once("lane", "deep.lane");
+      if (kind === "hive") this.once("hive", "deep.hive");
+      if (kind === "gallery" || kind === "stairs") this.once("gallery", "deep.gallery");
     }
   }
 
@@ -347,14 +389,13 @@ export class DeepDirector {
     this.abyssTimer = 0;
     if (kind === "abyss") {
       // The Abyss doesn't kill: you come to somewhere in the caves, far from where you were.
-      const spots: [number, number][] = [[63, 26], [79, 33], [71, 24], [79, 38]];
-      const [sx, sz] = spots[Math.floor(Math.random() * spots.length)];
-      this.wake("deep.abyssWake", (sx + 0.5) * DEEP_CELL, (sz + 0.5) * DEEP_CELL, 0.2);
+      const [sx, sz] = ABYSS_WAKE[Math.floor(Math.random() * ABYSS_WAKE.length)];
+      const at = cellCenter(sx, sz);
+      this.wake("deep.abyssWake", at.x, at.z, 0.2);
       unlockAchievement("deep_abyss");
       return;
     }
-    const p = this.host.player().position;
-    const at = this.hasDry ? this.lastDry : p;
+    const at = this.hasDry ? this.lastDry : this.host.player().position;
     this.wake("deep.wake", at.x, at.z, 0.18);
   }
 
@@ -362,6 +403,7 @@ export class DeepDirector {
     this.host.rescue(x, z, loss);
     this.wakeNotice = notice;
     this.wakeTimer = 0.9;
+    this.placed = false; // somewhere else entirely: snap the light to it
   }
 
   /** The Wrangler, moving through the rock nearby: the ground trembles and dust falls. */
@@ -379,7 +421,7 @@ export class DeepDirector {
     if (this.rumbleTimer <= 0) {
       this.rumbleTimer = 2.5 - k * 1.5;
       this.host.audio.playThunder(0.25 + k * 0.5);
-      if (!this.seen.has("wrangler")) { this.seen.add("wrangler"); this.host.notify(t("deep.wrangler")); }
+      this.once("wrangler", "deep.wrangler");
     }
   }
 
@@ -387,7 +429,7 @@ export class DeepDirector {
     this.ambienceTimer -= delta;
     if (this.ambienceTimer > 0) return;
     this.ambienceTimer = 10 + Math.random() * 16;
-    const list: ("drip" | "knock" | "creak" | "splash" | "gurgle" | "boom")[] = half === 8 ? ["drip", "drip", "creak", "knock", "gurgle"] : submerged ? ["gurgle", "boom", "creak"] : ["splash", "drip", "boom"];
+    const list: ("drip" | "knock" | "creak" | "splash" | "gurgle" | "boom")[] = half === 8 ? ["drip", "drip", "creak", "knock", "gurgle"] : submerged ? ["gurgle", "boom", "creak"] : ["splash", "splash", "drip"];
     this.host.audio.playPoolEvent(list[Math.floor(Math.random() * list.length)], (Math.random() * 2 - 1) * 0.9, 0.3 + Math.random() * 0.35);
   }
 
@@ -401,23 +443,11 @@ export class DeepDirector {
     if (text !== this.lastObjective) { this.lastObjective = text; this.host.objective(text); }
   }
 
-  private updateLook(delta: number, where: keyof typeof LOOK) {
-    const l = LOOK[where];
-    const k = Math.min(1, delta * (this.underwater > 0.3 ? 6 : 1.5));
-    this.look.ambient.lerp(new THREE.Color(l.ambient), k);
-    this.look.intensity += (l.intensity - this.look.intensity) * k;
-    this.look.fog.lerp(new THREE.Color(l.fog), k);
-    this.look.density += (l.density - this.look.density) * k;
-  }
-
-  /** Ambient light, fog colour and density for GameEngine's atmosphere pass. */
-  atmosphere(): Readonly<Atmosphere> { return this.look; }
-
   // -------------------------------------------------------------------
   // The ocean's hunters (world authority)
   // -------------------------------------------------------------------
 
-  private driveSwimmers(delta: number) {
+  private driveSwimmers() {
     const map = this.host.map();
     const bus = map.noiseBus;
     const t0 = this.state.elapsed;
@@ -451,7 +481,6 @@ export class DeepDirector {
         e.goalOverride = null;
       }
     }
-    void delta;
   }
 
   // -------------------------------------------------------------------
@@ -459,66 +488,67 @@ export class DeepDirector {
   // -------------------------------------------------------------------
 
   private near(gx: number, gz: number, reach: number, y?: number, yReach = 2.5): boolean {
-    const p = this.host.player();
-    const x = (gx + 0.5) * DEEP_CELL, z = (gz + 0.5) * DEEP_CELL;
-    if (Math.hypot(p.position.x - x, p.position.z - z) > reach) return false;
-    return y === undefined || Math.abs(p.position.y - y) < yReach;
+    const p = this.host.player().position;
+    const c = cellCenter(gx, gz);
+    if (Math.hypot(p.x - c.x, p.z - c.z) > reach) return false;
+    return y === undefined || Math.abs(p.y - y) < yReach;
   }
 
+  private ladderInReach(): boolean { return !this.state.ladder && this.near(LADDER_SPOT.gx, LADDER_SPOT.gz, 2.6); }
+  private trapdoorInReach(): boolean { return this.near(PIPE_RING.gx, PIPE_RING.gz, 2.4, PIPE_RING.floor + 1, 2.2); }
+  private sumpWheelInReach(): boolean {
+    return !this.state.sumpOpen && (this.near(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 3, SUMP_WHEEL_SEA.y + 1) || this.near(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 2.8, CAVE_Y + 1.7, 2));
+  }
   private valveInReach(): number {
     return VALVES.findIndex(([gx, gz], i) => !this.state.valves.includes(i) && !this.cranking.has(i) && this.near(gx, gz, 3.4, VALVE_Y));
   }
-
+  private instrumentInReach(): number { return INSTRUMENTS.findIndex((ins) => this.near(ins.gx, ins.gz, 2.6)); }
+  private radioInReach(): boolean { return !this.state.radio && this.near(RADIO_SPOT.gx, RADIO_SPOT.gz, 2.4); }
+  private chargerInReach(): boolean { return this.battery < 0.98 && this.near(CHARGER_SPOT.gx, CHARGER_SPOT.gz, 2.4); }
   private pillarInReach(): boolean {
-    return RING_PILLARS.some(([ox, oz]) => this.near(PIPE_RING.gx + ox, PIPE_RING.gz + oz, 2.8, VALVE_Y - 3, 6));
-  }
-
-  private instrumentInReach(): number {
-    return INSTRUMENTS.findIndex((ins) => this.near(ins.gx, ins.gz, 2.6));
-  }
-
-  private trapdoorInReach(): boolean {
-    return this.near(PIPE_RING.gx, PIPE_RING.gz, 2.4, PIPE_RING.floor + 1, 2.2);
+    return this.bangCooldown <= 0 && RING_PILLARS.some(([ox, oz]) => this.near(PIPE_RING.gx + ox, PIPE_RING.gz + oz, 2.8, VALVE_Y - 3, 6));
   }
 
   interactionPrompt(): string | null {
     if (this.host.inactive()) return null;
-    if (!this.state.ladder && this.near(LADDER_SPOT.gx, LADDER_SPOT.gz, 2.6)) return t("act.deepLadder");
+    if (this.ladderInReach()) return t("act.deepLadder");
     if (this.trapdoorInReach()) return t("act.deepTrapdoor");
     if (this.valveInReach() >= 0) return t("act.deepValve");
-    if (!this.state.sumpOpen && (this.near(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 3, SUMP_WHEEL_SEA.y + 1) || this.near(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 2.8))) return t("act.deepSump");
+    if (this.sumpWheelInReach()) return t("act.deepSump");
     if (this.instrumentInReach() >= 0) return t("act.deepInstrument");
-    if (!this.state.radio && this.near(RADIO_SPOT.gx, RADIO_SPOT.gz, 2.4)) return t("act.deepRadio");
-    if (this.battery < 0.98 && this.near(CHARGER_SPOT.gx, CHARGER_SPOT.gz, 2.4)) return t("act.deepCharge");
-    if (this.bangCooldown <= 0 && this.pillarInReach()) return t("act.deepBang");
+    if (this.radioInReach()) return t("act.deepRadio");
+    if (this.chargerInReach()) return t("act.deepCharge");
+    if (this.pillarInReach()) return t("act.deepBang");
     return null;
   }
 
   interact(): boolean {
     if (this.host.inactive()) return false;
     const p = this.host.player().position;
-    if (!this.state.ladder && this.near(LADDER_SPOT.gx, LADDER_SPOT.gz, 2.6)) {
-      this.host.audio.playLadderRung();
+    const audio = this.host.audio;
+    if (this.ladderInReach()) {
+      audio.playLadderRung();
       this.host.send("ladder");
       return true;
     }
     if (this.trapdoorInReach()) {
-      this.host.audio.playGlitchNoclipSound();
+      audio.playGlitchNoclipSound();
       this.host.escape();
       return true;
     }
     const valve = this.valveInReach();
     if (valve >= 0) {
       const [gx, gz] = VALVES[valve];
+      const c = cellCenter(gx, gz);
       this.cranking.set(valve, 1.5);
-      this.host.audio.playGrind("shutter", 0, 0.7);
+      audio.playGrind("shutter", 0, 0.7);
       // Cranking a rusted valve is loud: whatever hunts by ear hears it.
-      this.host.noise((gx + 0.5) * DEEP_CELL, (gz + 0.5) * DEEP_CELL, 0.75, "prop");
+      this.host.noise(c.x, c.z, 0.75, "prop");
       this.host.send("valve", valve);
       return true;
     }
-    if (!this.state.sumpOpen && (this.near(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 3, SUMP_WHEEL_SEA.y + 1) || this.near(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 2.8))) {
-      this.host.audio.playGrind("bars", 0, 0.8);
+    if (this.sumpWheelInReach()) {
+      audio.playGrind("bars", 0, 0.8);
       this.host.noise(p.x, p.z, 0.8, "prop");
       this.host.send("sump");
       return true;
@@ -529,22 +559,22 @@ export class DeepDirector {
       this.host.send("instrument", ins);
       return true;
     }
-    if (!this.state.radio && this.near(RADIO_SPOT.gx, RADIO_SPOT.gz, 2.4)) {
-      this.host.audio.playTerminalBeep(true);
+    if (this.radioInReach()) {
+      audio.playTerminalBeep(true);
       this.host.send("radio");
       return true;
     }
-    if (this.battery < 0.98 && this.near(CHARGER_SPOT.gx, CHARGER_SPOT.gz, 2.4)) {
+    if (this.chargerInReach()) {
       this.battery = 1;
       this.batteryWarned = 1;
-      this.host.audio.playTerminalBeep(true);
+      audio.playTerminalBeep(true);
       this.host.notify(t("deep.charged"));
       return true;
     }
-    if (this.bangCooldown <= 0 && this.pillarInReach()) {
+    if (this.pillarInReach()) {
       // A blow on the giant pipe: loud enough to stun Tiny if it's close.
       this.bangCooldown = 6;
-      this.host.audio.playKingThud(1, 0);
+      audio.playKingThud(1, 0);
       this.host.noise(p.x, p.z, 1, "prop");
       return true;
     }

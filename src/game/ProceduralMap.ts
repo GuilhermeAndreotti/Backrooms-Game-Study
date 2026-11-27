@@ -12,7 +12,7 @@ import { NoiseBus } from "./systems/noiseBus";
 import { VisitTracker } from "./systems/visitTracker";
 import type { WorldDynamics } from "./systems/dynamics";
 import { contentLevelFor, DEEP_LEVEL, FUN_CONTENT_LEVEL, OLD_TOWN_CONTENT_LEVEL, SPACE_LEVEL } from "./levels/constants";
-import { CAVE_EXIT, DEEP_GRID, SPAWN_7, SPAWN_8, SUMP_GATE, forEachDeepCell } from "./levels/deepLayout";
+import { CAVE_EXIT, CAVE_Y, DEEP_GRID, SPAWN_7, SPAWN_8, SUMP_GATE, forEachDeepCell } from "./levels/deepLayout";
 import { DeepWorld } from "./levels/deepWorld";
 import { POOL_TERRAIN, deepTerrain, terrainFloor, type VerticalTerrain } from "./levels/verticalTerrain";
 import { SpaceWorld } from "./levels/spaceWorld";
@@ -3359,6 +3359,8 @@ export class ProceduralMap {
     if (this.terrain) {
       const cell = this.terrain.cellAt(gx, gz);
       if (cell) return terrainFloor(this.terrain, cell, gx, gz, worldX, worldZ);
+      // Levels 7 & 8: only the Wrangler is ever inside the rock, burrowing at the caves' level.
+      if (this.deep) return CAVE_Y;
     }
     // Flooded pool cells are sunken: wading in is a step down, leaving is a step up.
     const pool = this.grid[gx][gz] === CellType.WATER_ROOM ? POOL_FLOOR_Y : 0;

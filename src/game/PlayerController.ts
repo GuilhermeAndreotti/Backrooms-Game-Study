@@ -523,6 +523,10 @@ export class PlayerController {
       }
       this.velX = this.velZ = 0;
       this.position.y = this.footY + this.currentHeight;
+      // Climbing out of the water: the head comes up into the air (breath, the muffled sound and the murk follow it).
+      const wasUnder = this.submerged;
+      this.submerged = surface !== null && this.position.y < surface - 0.06;
+      if (wasUnder && !this.submerged) this.onBodyEvent?.("surface", 1);
       this.updateCamera(dt, false, 0);
       return;
     }
@@ -615,7 +619,8 @@ export class PlayerController {
       const down = wantsCrouch ? 1 : 0;
       let want: number;
       if (up || down || swimClimb !== 0) want = (up - down) * 1.7 + swimClimb * speed;
-      else want = eye > newSurface - 0.35 ? (newSurface + 0.1 - eye) * 3 : 0.32;
+      // Near the surface (just splashed in) you bob back up quickly; deep down, you drift up slowly.
+      else want = eye > newSurface - 0.35 ? (newSurface + 0.1 - eye) * 3 : eye > newSurface - 3 ? 0.9 : 0.32;
       this.vy += (want - this.vy) * Math.min(1, 5 * dt);
       let nextEye = eye + this.vy * dt;
       const top = Math.min(newSurface + 0.12, ceiling - 0.24);

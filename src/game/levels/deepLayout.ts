@@ -8,8 +8,8 @@
  *
  * Two halves on one 96×96 grid of 4 m cells, played at the same time:
  *
- *  - Level 7, "Thalassophobia" (west): an ocean under a high concrete
- *    ceiling. The entrance room hangs from that ceiling 4.5 m above the
+ *  - Level 7, "Thalassophobia" (west): an endless ocean under a bright day
+ *    sky. The entrance room stands on a concrete column 4.5 m above the
  *    water, its doorway opening straight onto the drop. Under it rises a
  *    mountain; a cave mouth on the mountain's flank, deep in the Midnight
  *    zone, is the flooded sump into the caves. West of the room, a ring of
@@ -30,8 +30,6 @@ export const DEEP_CELL = 4;
 
 /** The ocean's surface (world Y). */
 export const SEA_SURFACE = 0;
-/** The concrete ceiling over the ocean (visual). */
-export const SEA_CEILING = 13;
 /** Zone floors (world Y of each zone's bottom). */
 export const DAYLIGHT_BOTTOM = -5;
 export const TWILIGHT_BOTTOM = -13;
@@ -140,8 +138,10 @@ export const ISLAND_FLOOR = SEA_SURFACE + 0.5;
 export const SUMP = { x1: 51, x2: 57, gz: 24, floor: -30, roof: -26.5 } as const;
 /** The gate in it, and the two wheels that open it (ocean side down in the dark, cave side by the pool). */
 export const SUMP_GATE = { gx: 54, gz: 24 } as const;
+/** On the tunnel's north wall, just inside its mouth. */
 export const SUMP_WHEEL_SEA = { gx: 51, gz: 24, y: -28.5 } as const;
-export const SUMP_WHEEL_CAVE = { gx: 61, gz: 23, y: CAVE_Y } as const;
+/** On the entrance hall's west wall, beside the pool's north end. */
+export const SUMP_WHEEL_CAVE = { gx: 61, gz: 21, y: CAVE_Y } as const;
 
 /** Where the sound of the cave's rock instruments comes out in the ocean (far from the pipe ring). */
 export const LURE_SPOT = { gx: 46, gz: 36 } as const;
@@ -344,6 +344,11 @@ export function deepEntityMayEnter(type: string, gx: number, gz: number): boolea
     default:
       return !!cell && cell.half === 8 && cell.kind !== "camp" && cell.kind !== "pool" && cell.kind !== "gallery" && cell.kind !== "stairs" && cell.kind !== "tar";
   }
+}
+
+/** Whether a world position is over the ocean's half (open sea, platform, islands, room, the sump's ocean end). */
+export function deepInOcean(x: number, z: number): boolean {
+  return cells.get(key(Math.floor(x / DEEP_CELL), Math.floor(z / DEEP_CELL)))?.half === 7;
 }
 
 /** World centre of a cell. */

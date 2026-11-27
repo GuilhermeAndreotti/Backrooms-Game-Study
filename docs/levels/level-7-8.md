@@ -3,7 +3,7 @@
 - **Id de rede:** `14` (conteúdo `14`; 7 e 8 já são do Level G e do Level 94) — **Grid:** 96×96
 - **Rota principal:** [Lights Out](level-6-lights-out.md) → **7 & 8** → [Level Fun](level-fun.md)
 - **Entidades:** `TINY`, `THING`, `WRANGLER`, `ARACHNID` ×5, `DEATHMOTH` ×2, `WRETCH`
-- **Código:** [deepLayout.ts](../../src/game/levels/deepLayout.ts) (planta, compartilhada com o servidor), [deepWorld.ts](../../src/game/levels/deepWorld.ts) (geometria), [deepDirector.ts](../../src/game/levels/deepDirector.ts) (lógica), [deepMobs.ts](../../src/game/mobs/deepMobs.ts) (monstros)
+- **Código:** [deepLayout.ts](../../src/game/levels/deepLayout.ts) (planta, compartilhada com o servidor), [deepWorld.ts](../../src/game/levels/deepWorld.ts) (geometria e partes móveis, construída por [deepOcean.ts](../../src/game/levels/deepOcean.ts) e [deepCaves.ts](../../src/game/levels/deepCaves.ts) com o kit de [deepKit.ts](../../src/game/levels/deepKit.ts)), [deepAtmosphere.ts](../../src/game/levels/deepAtmosphere.ts) (céu, luz e névoa), [deepDirector.ts](../../src/game/levels/deepDirector.ts) (lógica), [deepMobs.ts](../../src/game/mobs/deepMobs.ts) (monstros)
 
 Os dois níveis da wiki jogados **ao mesmo tempo**, num nível só. A ligação é a da wiki: uma caverna subaquática na base da montanha sob a sala de entrada do Level 7 leva ao Level 8.
 
@@ -13,15 +13,16 @@ Ao descer a escada do Lights Out, o servidor divide o grupo alternadamente: meta
 
 ## Metade A — Level 7, "Talassofobia"
 
-- **A sala de entrada** (estante, mesinha, cadeira, lâmpada, carpete sob uma poça) pende de um teto de concreto, 4,5 m acima de um oceano sem fim. A porta abre para o vazio: atravessá-la é cair no mar.
+- **A sala de entrada** (estante, mesinha, cadeira, abajur, carpete sob uma poça) fica no alto de uma coluna de concreto, 4,5 m acima de um oceano sem fim, sob um **céu claro de meio-dia** (sol alto, horizonte enevoado, vista longa). A porta abre para o vazio: atravessá-la é cair no mar.
+- **A luz** vem do sol e some com a profundidade: turquesa clara logo abaixo da superfície, azul no Crepúsculo, azul-marinho escuro (mas não preto) na Meia-noite, quase preto no Abismo. O fundo e tudo o que está submerso recebem cáusticas perto da superfície e escurecem com a profundidade. A leste, um paredão submarino (a encosta da montanha) com o sifão escavado nele.
 - **A escada de corda**: enrolada ao lado da porta. Alguém precisa baixá-la (`E`) para quem está na água poder voltar à sala.
 - **Zonas** (profundidades da wiki, comprimidas):
 
 | Zona | Profundidade | |
 |---|---|---|
-| Luz do dia | 0 a −5 m | vazia, luz natural fraca |
-| Crepúsculo | −5 a −13 m | escura, fria, ossadas; território do **Tiny** |
-| Meia-noite | −13 a −32 m | breu; território da **Coisa**; o sifão fica no fundo dela |
+| Luz do dia | 0 a −5 m | vazia, clara, sol atravessando a água |
+| Crepúsculo | −5 a −13 m | azul, fria, ossadas; território do **Tiny** |
+| Meia-noite | −13 a −32 m | escura; território da **Coisa**; o sifão fica no fundo dela |
 | Abismo | abaixo de −32 m | ficar 3 s aqui apaga você — e você acorda numa caverna do Level 8 |
 
 - **Fôlego**: 55 s perto da superfície, gasto mais rápido quanto mais fundo (×1,3 no Crepúsculo, ×1,75 na Meia-noite, ×3 no Abismo). Sem ar, você acorda no último chão seco. A água gelada drena sanidade.
@@ -30,7 +31,8 @@ Ao descer a escada do Lights Out, o servidor divide o grupo alternadamente: meta
 
 ## Metade B — Level 8, "Sistema de Cavernas"
 
-- **A lanterna rende ~40%** (os "12 lúmens" da wiki) e a **bateria descarrega** em ~3,5 min de uso. A bancada da Hollow Nest recarrega.
+- **A luz**: a M.E.G. pendurou uma lanterna sob cada marcador da 9ª Estrada; fungos bioluminescentes brilham no pé das paredes, a Hyperspace Lane e os ninhos da Colmeia têm luz própria, e a Hollow Nest é o lugar mais iluminado. A névoa é quente e rala.
+- **A lanterna rende ~80%** e a **bateria descarrega** em ~6 min de uso. A bancada da Hollow Nest recarrega.
 - **A 9ª Estrada**: marcadores numerados no teto, alguns fora de ordem (pelo seed), da piscina de entrada até a porta no fim. Os *light guides* (orbes) flutuam ao longo dela — dois atraem para o piche.
 - **Hollow Nest**: posto da M.E.G. — lugar seguro (nenhum monstro entra), bancada de recarga e o **rádio de campo**.
 - **Hyperspace Lane**: o riacho brilhante; mariposas (Deathmoth) atraídas pela luz.
