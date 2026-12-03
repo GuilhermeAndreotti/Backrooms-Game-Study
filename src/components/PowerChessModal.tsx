@@ -11,12 +11,14 @@ import { ChessBoardGrid, GLYPH, pieceStyle } from "./ChessBoardGrid";
 import { ChessPiece } from "./ChessPiece";
 import { PowerCardImpact, PowerCardSurge } from "./PowerCardImpact";
 import { favoriteCard, loadPowerChessStats } from "../utils/powerChessStats";
+import { useChessSound } from "./useChessSound";
 
 interface PowerChessModalProps {
   state: PowerChessNetState;
   myId: string;
   send: (message: Record<string, unknown>) => void;
   onClose: () => void;
+  soundVolume: number;
 }
 
 export const CARD_ICON: Record<CardId, string> = {
@@ -98,7 +100,8 @@ function EnergyBar({ value }: { value: number }) {
 }
 
 /** The power-chess table: sit, play cards, move, or watch. The server decides everything; this rebuilds the game only to highlight. */
-export function PowerChessModal({ state, myId, send, onClose }: PowerChessModalProps) {
+export function PowerChessModal({ state, myId, send, onClose, soundVolume }: PowerChessModalProps) {
+  const sound = useChessSound(state, soundVolume);
   const reduced = useReducedMotion();
   const [busy, setBusy] = useState(false);
   const [connectionIssue, setConnectionIssue] = useState(false);
@@ -350,6 +353,7 @@ export function PowerChessModal({ state, myId, send, onClose }: PowerChessModalP
           <div className="relative w-full md:w-auto md:flex-1">
             <div className="mx-auto mb-2 max-w-[560px]">{seatRow(flipped ? "w" : "b")}</div>
             <ChessBoardGrid
+              analysis
               key={state.game}
               pieceIds={state.pieceIds}
               animationKind={state.log.at(-1)?.card}
@@ -400,6 +404,7 @@ export function PowerChessModal({ state, myId, send, onClose }: PowerChessModalP
           <div className="flex min-w-0 flex-col gap-2 md:w-[22rem]">
             <div className="flex items-center justify-between bg-gradient-to-r from-[#7a4ac9] to-[#3a1e6a] px-3 py-1">
               <span className="text-sm font-bold tracking-[0.3em] text-white">{t("pchess.title")}</span>
+              <button type="button" aria-pressed={sound.enabled} onClick={sound.toggle} className="rounded border border-white/40 px-2 py-1 text-[10px] text-white hover:bg-white/20">{t(sound.enabled ? "pchess.soundOn" : "pchess.soundOff")}</button>
               <button onClick={() => setHelp(true)} className="h-6 w-6 rounded-full border border-white/60 text-xs text-white hover:bg-white/20" title={t("pchess.help")}>?</button>
             </div>
             <div role="status" aria-live="polite" className={`rounded-xl border px-4 py-4 text-base font-bold ${state.status === "over" ? "border-green-700 text-green-300" : myTurn ? "border-[#c58aff] bg-violet-500/15 text-[#e2c6ff]" : "border-stone-700 text-stone-300"}`}>
