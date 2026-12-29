@@ -58,6 +58,8 @@ export interface QualityProfile {
   pbr: 0 | 1 | 2 | 3;
   /** Prefiltered environment lighting (reflections). One cube lookup or two per fragment. */
   environment: boolean;
+  /** Teammates' flashlights that really light the scene (the nearest ones); each costs on every lit pixel. */
+  remoteBeams: number;
 }
 
 const PROFILES: Record<QualityLevel, QualityProfile> = {
@@ -83,6 +85,7 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureRelief: 0,
     pbr: 0,
     environment: false,
+    remoteBeams: 0,
   },
   low: {
     renderScale: 0.4,
@@ -105,6 +108,7 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureRelief: 0,
     pbr: 0,
     environment: true,
+    remoteBeams: 0,
   },
   medium: {
     renderScale: 0.55,
@@ -127,6 +131,7 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureRelief: 0.65,
     pbr: 1,
     environment: true,
+    remoteBeams: 1,
   },
   high: {
     renderScale: 0.8,
@@ -149,6 +154,7 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureRelief: 1,
     pbr: 2,
     environment: true,
+    remoteBeams: 2,
   },
   // Never picked automatically: refraction draws the opaque scene a second time.
   ultra: {
@@ -172,6 +178,7 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureRelief: 1,
     pbr: 3,
     environment: true,
+    remoteBeams: 3,
   },
 };
 

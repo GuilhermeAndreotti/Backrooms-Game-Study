@@ -183,10 +183,23 @@ function inject(shader: Shader, m: THREE.MeshStandardMaterial, d: Dressed) {
   });
   shader.defines = { ...(shader.defines ?? {}) };
   for (const [name, on] of Object.entries(f)) if (on) shader.defines[`PBR_${name.toUpperCase()}`] = "";
+  // three.js asks again for every material, even when the program already
+  // exists: hundreds of props share a handful of patched sources.
+  const key = d.base ? "" : `${m.type}${f.scatter}`;
+  const known = key ? patched.get(key) : undefined;
+  if (known) {
+    shader.vertexShader = known.vertex;
+    shader.fragmentShader = known.fragment;
+    return;
+  }
   patchVertex(shader);
   patchFragment(shader);
   if (f.scatter) patchScatter(shader);
+  if (key) patched.set(key, { vertex: shader.vertexShader, fragment: shader.fragmentShader });
 }
+
+/** Patched sources of the unmodified built-in shaders (features are #defines, except scattering). */
+const patched = new Map<string, { vertex: string; fragment: string }>();
 
 function patchVertex(shader: Shader) {
   shader.vertexShader = shader.vertexShader

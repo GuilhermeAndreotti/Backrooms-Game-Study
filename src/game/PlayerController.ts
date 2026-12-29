@@ -292,6 +292,14 @@ export class PlayerController {
     this.rotation.set(0, -Math.PI / 4, 0); // diagonal spawn perspective look
     this.stamina = 1.0;
     this.resetBody();
+    // Until the mouse is locked update() does nothing, so without this the view
+    // stays wherever the last level (or the intro cutscene) left the camera.
+    if (this.camera.parent) {
+      this.camera.parent.position.copy(this.position);
+      this.camera.parent.rotation.copy(this.rotation);
+      this.camera.position.set(0, 0, 0);
+      this.camera.rotation.set(0, 0, 0);
+    }
   }
 
   /** Puts the player standing on the floor at (x, z) — a checkpoint, a rescue from the water. */

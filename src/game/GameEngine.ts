@@ -413,8 +413,10 @@ export class GameEngine {
 
   // Remote Players state
   private remotePlayerGroups: Map<string, THREE.Group> = new Map();
-  private remotePlayerLights: Map<string, THREE.SpotLight> = new Map();
-  private remotePlayerLightTargets: Map<string, THREE.Object3D> = new Map();
+  /** Whether each teammate's flashlight is on. */
+  private remoteFlashlights: Map<string, boolean> = new Map();
+  /** Fixed set of beams lent to the nearest lit teammates (created with the first teammate, never toggled). */
+  private remoteBeams: THREE.SpotLight[] = [];
 
   // Socket sync
   private socket: WebSocket | null = null;
@@ -1055,6 +1057,18 @@ export class GameEngine {
     return authored * ratio;
   }
 
+  /**
+   * Compiles without stalling the frame (KHR_parallel_shader_compile). The
+   * render target must be the scene's: its colour space is part of a program's identity.
+   */
+  private compileInBackground(group: THREE.Object3D): Promise<unknown> {
+    const target = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.vhsRenderTarget);
+    const ready = this.renderer.compileAsync(group, this.camera, this.scene);
+    this.renderer.setRenderTarget(target);
+    return ready;
+  }
+
   private initWorld(seed: number, settings: GameSettings) {
     const atmosphere = levelAtmosphere(this.level, this.funDirector?.stage ?? 0);
     this.scene.background = new THREE.Color(atmosphere.fogColor);
@@ -1070,6 +1084,7 @@ export class GameEngine {
 
     // Instantiate Procedural Level 0 or 1 Map
     this.map = new ProceduralMap(seed, this.level, this.quality);
+    this.map.compileShaders = (group) => this.compileInBackground(group);
     this.map.noiseBus = this.noiseBus;
     this.map.visitTracker = this.visitTracker;
     this.map.dynamics = this.dynamics;
@@ -1107,6 +1122,7 @@ export class GameEngine {
     this.flashlight = new THREE.SpotLight(0xfffaec, 2.8, 16, Math.PI / 5, 0.45, 1.0);
     this.flashlight.position.set(0.2, -0.15, 0); // slightly offset representing shoulder mounting
     this.flashlight.castShadow = this.quality.shadows;
+    this.flashlight.shadow.needsUpdate = true; // allocates the map even while the torch is off
     this.flashlight.shadow.mapSize.width = this.quality.shadowMapSize;
     this.flashlight.shadow.mapSize.height = this.quality.shadowMapSize;
     this.flashlight.shadow.camera.near = 0.1;
@@ -1153,6 +1169,11 @@ export class GameEngine {
   public async precreateMap(onProgress?: (p: number) => void): Promise<void> {
     if (this.map) {
       await this.map.precreateAllCellsAsync(this.scene, onProgress);
+      // Every shader the level needs, while the loading screen is still up:
+      // otherwise each new prop freezes the game the first time it is seen.
+      // Bounded, so a slow driver delays the start but can't block it.
+      const ready = this.compileInBackground(this.scene).catch(() => undefined);
+      await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 12000))]);
     }
     this.onLevelReady();
   }
@@ -2191,6 +2212,9 @@ export class GameEngine {
         }
       }
 
+      this.settleFlashlight();
+      this.updateRemoteBeams();
+
       // Perform manual CPU-side Frustum Culling on active map cells to dramatically reduce render & animation load
       if (this.map) {
         this.map.performFrustumCulling(this.camera);
@@ -2909,6 +2933,48 @@ export class GameEngine {
     });
   }
 
+  /** Same idea as LightPool: a constant number of spotlights, so shaders never recompile. */
+  private createRemoteBeams() {
+    if (this.remoteBeams.length > 0) return;
+    for (let i = 0; i < this.quality.remoteBeams; i++) {
+      const beam = new THREE.SpotLight(0xfffaec, 0, 13, Math.PI / 4.8, 0.5, 1.0);
+      this.scene.add(beam, beam.target);
+      this.remoteBeams.push(beam);
+    }
+  }
+
+  /** Points the pooled beams along the nearest teammates whose flashlights are on. */
+  private updateRemoteBeams() {
+    if (this.remoteBeams.length === 0) return;
+    const { x, z } = this.player.position;
+    const lit = [...this.remotePlayerGroups]
+      .filter(([id, group]) => group.visible && this.remoteFlashlights.get(id))
+      .sort(([, a], [, b]) => Math.hypot(a.position.x - x, a.position.z - z) - Math.hypot(b.position.x - x, b.position.z - z));
+    this.remoteBeams.forEach((beam, i) => {
+      const group = lit[i]?.[1];
+      beam.intensity = group ? 2.2 : 0;
+      if (!group) return;
+      group.updateMatrixWorld();
+      // Slightly side-mounted from the visor's centre.
+      group.localToWorld(beam.position.set(0.12, 1.25, 0.1));
+      const pitch = (group as unknown as { targetPitch?: number }).targetPitch ?? 0;
+      group.localToWorld(beam.target.position.set(0, 1.25 + Math.sin(pitch) * 4, Math.cos(pitch) * 4));
+    });
+  }
+
+  /**
+   * "Off" is intensity 0, never `visible = false`: three.js compiles every
+   * material for the exact number of visible lights, so hiding the torch froze
+   * the game for seconds each time the count changed. Its shadow map is only
+   * redrawn while it shines.
+   */
+  private settleFlashlight() {
+    const light = this.flashlight;
+    if (!light.visible) light.intensity = 0;
+    light.visible = true;
+    light.shadow.autoUpdate = light.intensity > 0;
+  }
+
   private updateSpectator(delta: number) {
     if (this.spectateId && !this.remotePlayerGroups.has(this.spectateId)) this.cycleSpectate(1);
     const st = this.spectateId ? this.remoteStates.get(this.spectateId) : null;
@@ -2948,19 +3014,8 @@ export class GameEngine {
     this.scene.add(group);
     this.remotePlayerGroups.set(id, group);
 
-    // Create Shoulder dynamic Spotlight representing their flashlight (visible to us!)
-    const rSpot = new THREE.SpotLight(0xfffaec, 2.2, 13, Math.PI / 4.8, 0.5, 1.0);
-    rSpot.position.set(0.12, 1.25, 0.1); // slightly side-mounted from center visor
-    
-    const rTarget = new THREE.Object3D();
-    rTarget.position.set(0, 1.25, 5); // pointing outward
-    
-    group.add(rTarget);
-    rSpot.target = rTarget;
-    group.add(rSpot);
-
-    this.remotePlayerLights.set(id, rSpot);
-    this.remotePlayerLightTargets.set(id, rTarget);
+    this.remoteFlashlights.set(id, false);
+    this.createRemoteBeams();
 
     console.log(`Spawned remote explorer player visual: "${name}" (${id})`);
   }
@@ -3014,8 +3069,7 @@ export class GameEngine {
 
       this.remotePlayerGroups.delete(id);
       this.remoteStates.delete(id);
-      this.remotePlayerLights.delete(id);
-      this.remotePlayerLightTargets.delete(id);
+      this.remoteFlashlights.delete(id);
       console.log(`Despawned remote player visual (${id})`);
     }
   }
@@ -3098,10 +3152,7 @@ export class GameEngine {
     anyGroup.targetPitch = update.pitch;
     
     // Toggle flashlight immediately
-    const rSpot = this.remotePlayerLights.get(id);
-    if (rSpot) {
-      rSpot.visible = update.flashlight;
-    }
+    if (this.remoteFlashlights.has(id)) this.remoteFlashlights.set(id, !!update.flashlight);
 
     // Record remote state for animations
     anyGroup.animState = update.state;
@@ -3158,16 +3209,8 @@ export class GameEngine {
         while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
         group.rotation.y += diffYaw * k;
 
-        // Pitch look direction (Rotate shoulder target looking up/down)
-        const target = this.remotePlayerLightTargets.get(id);
         const pitch = anyG.targetPitch !== undefined ? anyG.targetPitch : 0;
-        if (target) {
-          // Adjust depth target position relatively based on look pitch angle!
-          target.position.y = 1.25 + Math.sin(pitch) * 4;
-          target.position.z = Math.cos(pitch) * 4;
-        }
-
-        this.poseRemotePlayer(group, pitch, delta, this.remotePlayerLights.get(id)?.visible ?? false);
+        this.poseRemotePlayer(group, pitch, delta, this.remoteFlashlights.get(id) ?? false);
       }
     });
   }
@@ -3497,6 +3540,7 @@ export class GameEngine {
 
     // 4. Instantiate new level's ProceduralMap
     this.map = new ProceduralMap(seed, level, this.quality);
+    this.map.compileShaders = (group) => this.compileInBackground(group);
     this.map.noiseBus = this.noiseBus;
     this.map.visitTracker = this.visitTracker;
     this.map.dynamics = this.dynamics;
@@ -6142,8 +6186,8 @@ export class GameEngine {
     // Purge scene contents completely
     Array.from(this.remotePlayerGroups.keys()).forEach((id) => this.removeRemotePlayer(id));
     this.remotePlayerGroups.clear();
-    this.remotePlayerLights.clear();
-    this.remotePlayerLightTargets.clear();
+    this.remoteFlashlights.clear();
+    this.remoteBeams = [];
 
     if (this.renderer) {
       this.renderer.dispose();

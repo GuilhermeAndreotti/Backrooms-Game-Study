@@ -222,6 +222,15 @@ export interface MovableProp {
   pushed: boolean;
 }
 
+/**
+ * Most of a level is loaded but hidden (26k objects against ~120 in view), and
+ * three.js refreshes the matrices of hidden objects too, every frame. Cells
+ * skip that; they catch up on the first frame they are shown again.
+ */
+function updateMatrixWorldIfVisible(this: THREE.Object3D, force?: boolean) {
+  if (this.visible) THREE.Object3D.prototype.updateMatrixWorld.call(this, force);
+}
+
 export class ProceduralMap {
   /** Grid width/height in cells. Set in the constructor from {@link gridSizeForLevel}. */
   public gridSize = 48;
@@ -1047,11 +1056,8 @@ export class ProceduralMap {
     lampShade.rotation.x = 0.3;
     desk.add(lampShade);
 
-    // Warm yellowish glow source
-    const lampLight = new THREE.PointLight(0xffdf80, 2.0, 5, 1.2);
-    lampLight.position.set(-0.4, 0.81, -0.15);
-    desk.add(lampLight);
-
+    // No light of its own: the exit registers a pooled one right here. A real
+    // PointLight streaming in would recompile every shader in the level.
     return desk;
   }
 
@@ -7227,13 +7233,13 @@ export class ProceduralMap {
           let cellGroup = this.cellGroupGrid[gx][gz];
           if (!cellGroup) {
             cellGroup = this.createCell3D(gx, gz);
+            cellGroup.updateMatrixWorld = updateMatrixWorldIfVisible;
             scene.add(cellGroup);
+            if (!force) this.warmUpCell(cellGroup);
             this.cellGroups.set(mapKey, cellGroup);
             this.cellGroupGrid[gx][gz] = cellGroup;
           }
-          if (!cellGroup.visible) {
-            cellGroup.visible = true;
-          }
+          cellGroup.visible = !cellGroup.userData.warming;
           const details: THREE.Object3D | undefined = cellGroup.userData.details;
           if (details) details.visible = distSq <= detailDistanceSq;
 
@@ -7263,6 +7269,33 @@ export class ProceduralMap {
 
     this.activeCellsForCulling = culling;
     this.rebuildActiveWorkLists(minX, maxX, minZ, maxZ);
+  }
+
+  /** Compiles a group's shaders in the background; set by the engine, which owns the renderer. */
+  public compileShaders: ((group: THREE.Object3D) => Promise<unknown>) | null = null;
+  private compiledMaterials = new WeakSet<THREE.Material>();
+
+  /**
+   * A cell streamed in while walking may bring materials the GPU hasn't seen,
+   * and compiling them on first draw freezes the frame. Such a cell stays
+   * hidden, out at the edge of the fog, until its shaders are ready.
+   */
+  private warmUpCell(cell: THREE.Group) {
+    if (!this.compileShaders) return;
+    let fresh = false;
+    cell.traverse((o) => {
+      const material = (o as THREE.Mesh).material;
+      if (!material) return;
+      for (const m of Array.isArray(material) ? material : [material]) {
+        if (this.compiledMaterials.has(m)) continue;
+        this.compiledMaterials.add(m);
+        fresh = true;
+      }
+    });
+    if (!fresh) return;
+    cell.userData.warming = true;
+    const done = () => { cell.userData.warming = false; };
+    this.compileShaders(cell).then(done, done);
   }
 
   /**
@@ -7393,7 +7426,7 @@ export class ProceduralMap {
     for (let i = 0; i < len; i++) {
       const item = this.activeCellsForCulling[i];
       const isVisible = this.frustum.intersectsBox(item.box);
-      item.group.visible = isVisible;
+      item.group.visible = isVisible && !item.group.userData.warming;
     }
   }
 
@@ -7422,6 +7455,7 @@ export class ProceduralMap {
         const mapKey = `${gx},${gz}`;
         if (!this.cellGroups.has(mapKey)) {
           const cellGroup = this.createCell3D(gx, gz);
+          cellGroup.updateMatrixWorld = updateMatrixWorldIfVisible;
           cellGroup.visible = false;
           scene.add(cellGroup);
           this.cellGroups.set(mapKey, cellGroup);
