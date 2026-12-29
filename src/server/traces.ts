@@ -51,17 +51,16 @@ export class TraceStore {
   pick(level: number, excludeNames: Set<string>, salt: number): Trace[] {
     const list = (this.byLevel.get(level) ?? []).filter((t) => !excludeNames.has(t.name));
     if (list.length <= TRACES_SENT) return [...list].reverse();
-    const out: Trace[] = [];
-    const used = new Set<number>();
-    let s = (salt >>> 0) || 1;
-    while (out.length < TRACES_SENT && used.size < list.length) {
-      s = (s * 1103515245 + 12345) >>> 0;
-      const i = s % list.length;
-      if (used.has(i)) continue;
-      used.add(i);
-      out.push(list[i]);
+    // Partial shuffle: always ends after TRACES_SENT draws, whatever the salt.
+    // (Redrawing on repeats hung the whole server: the generator can cycle
+    // through fewer entries than it needs.)
+    let s = salt >>> 0;
+    for (let i = 0; i < TRACES_SENT; i++) {
+      s = (Math.imul(s, 1103515245) + 12345) >>> 0;
+      const j = i + Math.floor((s / 4294967296) * (list.length - i));
+      [list[i], list[j]] = [list[j], list[i]];
     }
-    return out;
+    return list.slice(0, TRACES_SENT);
   }
 
   flush() {

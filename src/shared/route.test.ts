@@ -8,6 +8,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { detourAfter, exitOptions, mainExitOf, pickExit, tallyExitVotes } from "./route";
 import { rollAnomalies } from "./anomalies";
+import { TraceStore } from "../server/traces";
+import { TRACES_SENT } from "./traces";
 import { ABANDONED_OFFICE_LEVEL, DEEP_LEVEL, ELECTRICAL_ROOM_LEVEL, HOTEL_LEVEL, LEVEL_1, LEVEL_2, LEVEL_G, LIGHTS_OUT_LEVEL, LOBBY_LEVEL, OLD_TOWN_LEVEL, POOLROOMS_LEVEL, SPACE_LEVEL, FUN_LEVEL } from "../game/levels/constants";
 
 const open = { detourReturn: null, secretRoutes: true };
@@ -50,5 +52,19 @@ test("anomalies are deterministic and absent on calm levels", () => {
     const a = rollAnomalies(seed, ELECTRICAL_ROOM_LEVEL);
     assert.deepEqual(a.list, rollAnomalies(seed, ELECTRICAL_ROOM_LEVEL).list);
     assert.ok(a.list.length <= 2);
+  }
+});
+
+test("picking traces always ends, with distinct ones, for any salt", () => {
+  const store = new TraceStore("/nonexistent/traces.json");
+  store.flush = () => {};
+  const push = (store as unknown as { push(t: object): void }).push.bind(store);
+  for (let n = 1; n <= 12; n++) {
+    push({ level: 13, x: n, z: n, name: `p${n}`, cause: "unknown", at: n });
+    for (let salt = 107189; salt < 107389; salt++) {
+      const got = store.pick(13, new Set(), salt);
+      assert.equal(got.length, Math.min(n, TRACES_SENT));
+      assert.equal(new Set(got).size, got.length);
+    }
   }
 });
