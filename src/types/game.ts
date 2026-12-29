@@ -98,7 +98,7 @@ export interface GameSettings {
   ipAddress: string;
   port: string;
   /** Graphics preset. 'auto' picks one from the device on first launch. */
-  quality: 'auto' | 'low' | 'medium' | 'high';
+  quality: 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'ultra';
   /** Lower the render resolution automatically when the frame rate drops. */
   adaptiveResolution: boolean;
   /** Show the live FPS / resolution readout in the HUD. */

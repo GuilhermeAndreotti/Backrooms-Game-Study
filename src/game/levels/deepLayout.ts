@@ -6,19 +6,22 @@
  * shared by the client (map, world, director) and the server (proximity
  * checks for the shared puzzle). No `three` here.
  *
- * Two halves on one 96×96 grid of 4 m cells, played at the same time:
+ * Two halves on one 96×96 grid of 4 m cells, played in order — 7, then 8:
  *
  *  - Level 7, "Thalassophobia" (west): an endless ocean under a bright day
  *    sky. The entrance room stands on a concrete column 4.5 m above the
  *    water, its doorway opening straight onto the drop. Under it rises a
  *    mountain; a cave mouth on the mountain's flank, deep in the Midnight
- *    zone, is the flooded sump into the caves. West of the room, a ring of
- *    giant pipes and pillars stands around a stone platform with a wooden
- *    trapdoor in it (one way out, Tiny's lair). Islands break the surface.
+ *    zone, is the flooded sump into the caves, shut by a locked gate. The
+ *    gate's key lies in one of the drowned houses on a shelf to the
+ *    south-west (Tiny's water). West of the room, a ring of giant pipes and
+ *    pillars stands around a stone platform. Islands break the surface.
  *  - Level 8, "Cave Systems" (east): karst caves, entered from a pool where
  *    the sump surfaces. The 9th Road runs from that pool past the M.E.G.
- *    camp (Hollow Nest), along Hyperspace Lane, through a tidal gallery and
- *    the spiders' hive, past tar pools to the other way out.
+ *    camp (Hollow Nest), along Hyperspace Lane, through the Chamber of
+ *    Instruments (ring its rocks in the order the camp's note gives to open
+ *    the door at the road's end), a tidal gallery and the spiders' hive,
+ *    past tar pools to that door: the way out.
  *
  * Depths are the wiki's, compressed: Daylight 0 to −5 m, Twilight to −13,
  * Midnight to −32 (the sump runs at its bottom), the Abyss below.
@@ -63,6 +66,7 @@ export type DeepKind =
   | "room" // the entrance room, hanging from the ceiling
   | "platform" // the stone platform inside the pipe ring
   | "tunnel" // the flooded sump between the halves
+  | "house" // inside a drowned house
   | "pool" // the caves' entrance pool
   | "cave" // dry cave floor
   | "camp" // Hollow Nest: the M.E.G. camp (safe)
@@ -125,6 +129,47 @@ export const VALVES: [number, number][] = [[PIPE_RING.gx - 3, PIPE_RING.gz], [PI
 /** World Y the valves are mounted at (on the pillars, just above the platform). */
 export const VALVE_Y = PIPE_RING.floor + 1.2;
 
+/**
+ * The drowned neighbourhood: a shelf in the Twilight zone, south-west of the
+ * room, with a row of houses on it. Each house is one cell, its roof low over
+ * the floor, its door on one side; one of them (by seed) holds the gate's key.
+ * Tiny can't follow you inside.
+ */
+export const SHELF = { x1: 11, z1: 31, x2: 23, z2: 40, floor: -11 } as const;
+export type HouseDoor = "n" | "s" | "e" | "w";
+export const HOUSES: { gx: number; gz: number; door: HouseDoor }[] = [
+  { gx: 13, gz: 33, door: "s" },
+  { gx: 17, gz: 33, door: "s" },
+  { gx: 21, gz: 33, door: "s" },
+  { gx: 13, gz: 38, door: "n" },
+  { gx: 17, gz: 38, door: "n" },
+  { gx: 21, gz: 38, door: "n" },
+];
+/** Under a house's roof (world Y). */
+export const HOUSE_CEIL = SHELF.floor + 3.2;
+
+/** Small deterministic hash of the room's seed (the server and every client agree). */
+function seedHash(seed: number, salt: number): number {
+  let h = (Math.imul(seed | 0, 0x9e3779b1) ^ Math.imul(salt, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+/** Which house holds the gate's key. */
+export function deepKeyHouse(seed: number): number {
+  return seedHash(seed, 7) % HOUSES.length;
+}
+
+/** The order the cave's four rock instruments must be rung in to open the road's end (indices into INSTRUMENTS). */
+export function deepChimeOrder(seed: number): number[] {
+  const order = [0, 1, 2, 3];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = seedHash(seed, 31 + i) % (i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
 /** Islands: centre and radius (cells). The first carries Fort Surrender's ruins. */
 export const ISLANDS: { gx: number; gz: number; r: number }[] = [
   { gx: 33, gz: 31, r: 2 },
@@ -136,12 +181,9 @@ export const ISLAND_FLOOR = SEA_SURFACE + 0.5;
 
 /** The sump: a flooded tunnel from the mountain's east flank to the caves' pool. */
 export const SUMP = { x1: 51, x2: 57, gz: 24, floor: -30, roof: -26.5 } as const;
-/** The gate in it, and the two wheels that open it (ocean side down in the dark, cave side by the pool). */
+/** The gate in it (locked: the key is in a drowned house), and its lock, on the tunnel's north wall just inside the mouth. */
 export const SUMP_GATE = { gx: 54, gz: 24 } as const;
-/** On the tunnel's north wall, just inside its mouth. */
-export const SUMP_WHEEL_SEA = { gx: 51, gz: 24, y: -28.5 } as const;
-/** On the entrance hall's west wall, beside the pool's north end. */
-export const SUMP_WHEEL_CAVE = { gx: 61, gz: 21, y: CAVE_Y } as const;
+export const SUMP_LOCK = { gx: 51, gz: 24, y: -28.5 } as const;
 
 /** Where the sound of the cave's rock instruments comes out in the ocean (far from the pipe ring). */
 export const LURE_SPOT = { gx: 46, gz: 36 } as const;
@@ -170,6 +212,7 @@ const CAVE_RECTS: Rect[] = [
   { x1: 68, z1: 53, x2: 90, z2: 68, kind: "hive" },
   { x1: 82, z1: 69, x2: 86, z2: 80, kind: "cave" }, // the tar stretch
   { x1: 84, z1: 81, x2: 88, z2: 86, kind: "cave" }, // the road's end
+  { x1: 86, z1: 87, x2: 86, z2: 87, kind: "cave" }, // the alcove behind the locked door
 ];
 
 /** Tar pools along the tar stretch (the road keeps a safe lane down its middle). */
@@ -178,15 +221,16 @@ export const TAR_CELLS: [number, number][] = [[82, 70], [82, 71], [86, 72], [86,
 /** The gallery's one air pocket: a dome in its roof. */
 export const AIR_POCKET = { gx: 79, gz: 47, ceil: CAVE_Y + 0.9 } as const;
 
-/** The caves' entrance (where the half that starts in Level 8 arrives), and the room's (Level 7). */
+/** Where everyone arrives (the room, Level 7), and the caves' entrance hall (where the tar and the Abyss leave you). */
 export const SPAWN_7 = { gx: 40, gz: 17 } as const;
 export const SPAWN_8 = { gx: 62, gz: 25 } as const;
-/** The far end of the 9th Road: the caves' way out. */
-export const CAVE_EXIT = { gx: 86, gz: 86 } as const;
+/** The far end of the 9th Road: the alcove behind the door that the instruments open, the level's way out. */
+export const CAVE_EXIT = { gx: 86, gz: 87 } as const;
 
-/** Hollow Nest's fixtures: the field radio (links the halves) and the charging bench. */
+/** Hollow Nest's fixtures: the field radio (links the halves), the charging bench, and the note with the instruments' order. */
 export const RADIO_SPOT = { gx: 63, gz: 9 } as const;
 export const CHARGER_SPOT = { gx: 66, gz: 9 } as const;
+export const NOTE_SPOT = { gx: 62, gz: 12 } as const;
 
 /** The Chamber of Instruments: rock formations that ring like instruments. */
 export const INSTRUMENTS: { gx: number; gz: number; kind: "chimes" | "drum" | "pipe" | "string" }[] = [
@@ -226,6 +270,11 @@ function seabed(gx: number, gz: number): number {
   floor += Math.sin(gx * 0.7) * Math.cos(gz * 0.55) * 1.2;
   // The pipe ring's plinth, rising out of the deep.
   if (Math.abs(gx - PIPE_RING.gx) <= 1 && Math.abs(gz - PIPE_RING.gz) <= 1) floor = PIPE_RING.floor;
+  // The drowned neighbourhood's shelf, its edges falling away as a slope rather than a step.
+  const sdx = Math.max(SHELF.x1 - gx, 0, gx - SHELF.x2), sdz = Math.max(SHELF.z1 - gz, 0, gz - SHELF.z2);
+  const shelfDist = Math.hypot(sdx, sdz);
+  if (shelfDist === 0) floor = SHELF.floor;
+  else if (shelfDist <= 5) floor = Math.max(floor, SHELF.floor - shelfDist * 5);
   // The sump's mouth: the flank at the tunnel is carved down to it.
   if (gz >= SUMP.gz - 1 && gz <= SUMP.gz + 1 && gx >= SUMP.x1 - 3 && gx < SUMP.x1) floor = Math.min(floor, SUMP.floor + 0.5);
   return floor;
@@ -247,6 +296,7 @@ function build() {
       }
     }
   }
+  for (const h of HOUSES) cells.set(key(h.gx, h.gz), { kind: "house", floor: SHELF.floor, water: SEA_SURFACE, ceil: HOUSE_CEIL, half: 7 });
   for (let x = ROOM.x1; x <= ROOM.x2; x++) {
     for (let z = ROOM.z1; z <= ROOM.z2; z++) cells.set(key(x, z), { kind: "room", floor: ROOM_FLOOR, water: null, ceil: ROOM_CEIL, half: 7 });
   }

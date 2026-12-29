@@ -428,12 +428,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
                   <div>
                     <div className="text-xs text-[#F2E8CF]/50 mb-1.5">Preset de Qualidade</div>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       {([
                         { id: "auto", label: t("menu.q.auto") },
+                        { id: "minimal", label: t("menu.q.minimal") },
                         { id: "low", label: t("menu.q.low") },
                         { id: "medium", label: t("menu.q.medium") },
                         { id: "high", label: t("menu.q.high") },
+                        { id: "ultra", label: t("menu.q.ultra") },
                       ] as const).map((option) => (
                         <button
                           key={option.id}

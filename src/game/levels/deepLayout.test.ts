@@ -16,8 +16,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  CAVE_EXIT, CHARGER_SPOT, DEEP_GRID, HATCH, INSTRUMENTS, LADDER_SPOT, NESTS, PIPE_RING, RADIO_SPOT, ROPE_LADDER,
-  SPAWN_7, SPAWN_8, SUMP_GATE, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, VALVES, TIDE_HIGH, TIDE_LOW, GALLERY_ROOF,
+  CAVE_EXIT, CHARGER_SPOT, DEEP_GRID, HATCH, HOUSES, INSTRUMENTS, LADDER_SPOT, NESTS, NOTE_SPOT, PIPE_RING, RADIO_SPOT, ROPE_LADDER,
+  SPAWN_7, SPAWN_8, SUMP_GATE, SUMP_LOCK, VALVES, TIDE_HIGH, TIDE_LOW, GALLERY_ROOF, deepChimeOrder, deepKeyHouse,
   deepCellAt, deepCellCenter, deepEntityMayEnter, deepInOcean, setTideLevel, tideLevel, type DeepCell,
 } from "./deepLayout";
 
@@ -41,7 +41,7 @@ function canEnter(a: DeepCell, b: DeepCell): boolean {
   return b.ceil - Math.max(bFloorMin, A.lo) >= need || b.ceil === Infinity;
 }
 
-function reachable(from: { gx: number; gz: number }, opts: { ladder: boolean; sump: boolean }): Set<number> {
+function reachable(from: { gx: number; gz: number }, opts: { ladder: boolean; sump: boolean; door?: boolean }): Set<number> {
   const seen = new Set<number>();
   const key = (x: number, z: number) => x * DEEP_GRID + z;
   const stack = [[from.gx, from.gz]];
@@ -55,6 +55,7 @@ function reachable(from: { gx: number; gz: number }, opts: { ladder: boolean; su
       const b = deepCellAt(nx, nz);
       if (!b) continue;
       if (!opts.sump && nx === SUMP_GATE.gx && nz === SUMP_GATE.gz) continue;
+      if (!opts.door && nx === CAVE_EXIT.gx && nz === CAVE_EXIT.gz) continue;
       const ladder = opts.ladder && x === ROPE_LADDER.x && z === ROPE_LADDER.z && nx === x + ROPE_LADDER.dx && nz === z + ROPE_LADDER.dz;
       if (!ladder && !canEnter(a, b)) continue;
       seen.add(key(nx, nz));
@@ -72,7 +73,8 @@ test("the ocean half: down from the room, back up only by the rope ladder", () =
   assert.ok(has(noLadder, HATCH.gx, HATCH.gz), "the doorway drops into the sea");
   assert.ok(has(noLadder, PIPE_RING.gx, PIPE_RING.gz), "the pipe ring's platform can be reached");
   for (const [gx, gz] of VALVES) assert.ok(has(noLadder, gx, gz), `valve at ${gx},${gz}`);
-  assert.ok(has(noLadder, SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz), "the sea-side sump wheel");
+  assert.ok(has(noLadder, SUMP_LOCK.gx, SUMP_LOCK.gz), "the sump's lock");
+  for (const h of HOUSES) assert.ok(has(noLadder, h.gx, h.gz), `the drowned house at ${h.gx},${h.gz}`);
   assert.ok(!has(noLadder, CAVE_EXIT.gx, CAVE_EXIT.gz), "the caves stay shut while the gate is closed");
   // From the water, the room is out of reach without the ladder...
   const fromSea = reachable(HATCH, { ladder: false, sump: false });
@@ -83,13 +85,14 @@ test("the ocean half: down from the room, back up only by the rope ladder", () =
 
 test("the caves half: the 9th Road, with the gallery drained or at low tide", () => {
   setTideLevel(null);
-  const drained = reachable(SPAWN_8, { ladder: false, sump: false });
-  for (const spot of [SUMP_WHEEL_CAVE, RADIO_SPOT, CHARGER_SPOT, CAVE_EXIT]) assert.ok(has(drained, spot.gx, spot.gz), `${spot.gx},${spot.gz}`);
+  assert.ok(!has(reachable(SPAWN_8, { ladder: false, sump: false }), CAVE_EXIT.gx, CAVE_EXIT.gz), "the door at the road's end stays shut");
+  const drained = reachable(SPAWN_8, { ladder: false, sump: false, door: true });
+  for (const spot of [NOTE_SPOT, RADIO_SPOT, CHARGER_SPOT, CAVE_EXIT]) assert.ok(has(drained, spot.gx, spot.gz), `${spot.gx},${spot.gz}`);
   for (const ins of INSTRUMENTS) assert.ok(has(drained, ins.gx, ins.gz) || [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => has(drained, ins.gx + dx, ins.gz + dz)), `instrument ${ins.kind}`);
   for (const [gx, gz] of NESTS) assert.ok(has(drained, gx, gz), `nest ${gx},${gz}`);
   setTideLevel(tideLevel(1));
   assert.ok(TIDE_LOW < GALLERY_ROOF - 1, "low tide leaves air under the gallery's roof");
-  assert.ok(has(reachable(SPAWN_8, { ladder: false, sump: false }), CAVE_EXIT.gx, CAVE_EXIT.gz), "crossable at low tide");
+  assert.ok(has(reachable(SPAWN_8, { ladder: false, sump: false, door: true }), CAVE_EXIT.gx, CAVE_EXIT.gz), "crossable at low tide");
   setTideLevel(tideLevel(0));
   assert.ok(TIDE_HIGH > GALLERY_ROOF, "high tide floods the gallery to its roof");
   setTideLevel(null);
@@ -97,7 +100,7 @@ test("the caves half: the 9th Road, with the gallery drained or at low tide", ()
 
 test("the halves meet through the sump once its gate opens", () => {
   setTideLevel(null);
-  const open = reachable(SPAWN_7, { ladder: false, sump: true });
+  const open = reachable(SPAWN_7, { ladder: false, sump: true, door: true });
   assert.ok(has(open, SPAWN_8.gx, SPAWN_8.gz), "ocean -> caves");
   assert.ok(has(open, CAVE_EXIT.gx, CAVE_EXIT.gz), "and on to the caves' way out");
   const back = reachable(SPAWN_8, { ladder: true, sump: true });
@@ -114,12 +117,19 @@ test("who may go where", () => {
   assert.ok(!deepEntityMayEnter("DEATHMOTH", 63, 10), "nothing hunts in the camp");
 });
 
-test("the sump's wheels are mounted on walls", () => {
-  const cave = deepCellAt(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz);
-  assert.ok(cave && cave.half === 8 && cave.water === null, "the cave wheel stands on dry cave floor");
-  assert.equal(deepCellAt(SUMP_WHEEL_CAVE.gx - 1, SUMP_WHEEL_CAVE.gz), undefined, "with rock to its west, where it's drawn");
-  assert.equal(deepCellAt(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz)?.kind, "tunnel");
-  assert.equal(deepCellAt(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz - 1)?.kind !== "tunnel", true, "the sea wheel is on the tunnel's north wall");
+test("the path is 7 then 8: key, gate, instruments, door", () => {
+  for (const seed of [1, 42, 9001, 123456789]) {
+    assert.ok(deepKeyHouse(seed) >= 0 && deepKeyHouse(seed) < HOUSES.length);
+    assert.deepEqual([...deepChimeOrder(seed)].sort(), [0, 1, 2, 3], "every instrument once");
+  }
+  assert.ok(new Set([1, 2, 3, 4, 5, 6, 7, 8].map(deepKeyHouse)).size > 1, "the key isn't always in the same house");
+  setTideLevel(null);
+  const sea = reachable(SPAWN_7, { ladder: false, sump: false, door: true });
+  assert.ok(!has(sea, SPAWN_8.gx, SPAWN_8.gz), "no way into the caves before the gate is unlocked");
+  for (const h of HOUSES) assert.equal(deepCellAt(h.gx, h.gz)?.kind, "house");
+  assert.equal(deepCellAt(SUMP_LOCK.gx, SUMP_LOCK.gz)?.kind, "tunnel");
+  assert.notEqual(deepCellAt(SUMP_LOCK.gx, SUMP_LOCK.gz - 1)?.kind, "tunnel", "the lock is on the tunnel's north wall");
+  assert.ok(!deepEntityMayEnter("TINY", HOUSES[0].gx, HOUSES[0].gz), "Tiny can't follow you into a house");
 });
 
 test("which half counts as the ocean (the swimmers' prey)", () => {

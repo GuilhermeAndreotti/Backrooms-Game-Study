@@ -16,6 +16,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "./pbr/material";
 import { weatherCanvas } from "./surfaceTextures";
 
 /** Pool floor height relative to the dry floor around it (m). */
@@ -94,12 +95,12 @@ const WATER_LOOK: Record<WaterKind, { color: number; emissive: number; emissiveI
 export function createWaterMaterial(kind: WaterKind | boolean): THREE.MeshStandardMaterial {
   const k: WaterKind = kind === true ? "toxic" : kind === false ? "clear" : kind;
   const look = WATER_LOOK[k];
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color: look.color,
     emissive: look.emissive,
     emissiveIntensity: look.emissiveIntensity,
     roughness: 0.06,
-    metalness: 0.15,
+    metalness: 0,
     transparent: true,
     opacity: look.clarity,
     depthWrite: false,
@@ -142,8 +143,9 @@ export function createWaterMaterial(kind: WaterKind | boolean): THREE.MeshStanda
         }
         #include <opaque_fragment>`);
   };
-  mat.customProgramCacheKey = () => `pool-water-v2-${k}`;
-  return mat;
+  mat.customProgramCacheKey = () => `pool-water-v3-${k}`;
+  // Ultra: what lies under the surface is bent by it (index 1.33) and tinted with depth.
+  return pbr("liquid", mat, { world: true, transmission: { amount: 0.8, thickness: 0.2 } });
 }
 
 /**
@@ -231,7 +233,7 @@ export function createPoolTileMaterial(toxic: boolean, tint?: number): THREE.Mes
         totalEmissiveRadiance += vec3(${toxic ? "0.10, 0.16, 0.04" : "0.10, 0.20, 0.22"}) * caustic(vWaterWorld.xz) * under;`);
   };
   mat.customProgramCacheKey = () => `pool-tile-v2-${toxic ? "toxic" : "clear"}`;
-  return mat;
+  return pbr("ceramic", mat, { world: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -418,5 +420,5 @@ export function createWallTileMaterial(glow = 0.5, tint = 0xffffff): THREE.MeshS
     wallTileTexture.colorSpace = THREE.SRGBColorSpace;
     wallTileTexture.repeat.set(4, 4);
   }
-  return new THREE.MeshStandardMaterial({ map: wallTileTexture, color: tint, emissive: 0x3a3a30, emissiveIntensity: glow, roughness: 0.4, metalness: 0.0 });
+  return pbr("ceramic", new THREE.MeshStandardMaterial({ map: wallTileTexture, color: tint, emissive: 0x3a3a30, emissiveIntensity: glow, roughness: 0.4, metalness: 0.0 }), { world: true });
 }

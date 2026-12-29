@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { hotelPuzzle, type HotelState } from "./hotel";
+import { CAVE_EXIT, HOUSES, INSTRUMENTS, SHELF, SUMP_LOCK, deepChimeOrder, deepKeyHouse } from "../game/levels/deepLayout";
 import { HOTEL_ALCOVES, HOTEL_BEVERLY_DOOR, HOTEL_EXIT, HOTEL_RECEPTION, HOTEL_TABLE, HOTEL_VALVES, hotelCenter, hotelFloorAt, hotelRoomPoint, hotelRoomSide } from "../game/levels/hotelLayout";
 
 const delay = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -22,6 +23,10 @@ class Client {
   }
   move(pos: { x: number; z: number }, level = 13) {
     this.send({ type: "update", ...pos, y: hotelFloorAt(pos.x, pos.z) + 1.6, level, state: "idle", yaw: 0, pitch: 0 });
+  }
+  /** Levels 7 & 8: stand at a cell's centre with the eyes at `y`. */
+  moveDeep(cell: { gx: number; gz: number }, y: number) {
+    this.send({ type: "update", x: (cell.gx + 0.5) * 4, z: (cell.gz + 0.5) * 4, y, level: 14, state: "idle", yaw: 0, pitch: 0 });
   }
 }
 
@@ -94,12 +99,44 @@ test("four explorers share puzzles, late join, authority handoff, reset and the 
     for (const client of [b, c, d, e]) await client.wait("level_transition", m => m.level === 6);
     // Delayed Hotel updates cannot pull a player back after the server transition.
     b.move(HOTEL_RECEPTION, 13);
-    // Lights Out -> Levels 7 & 8 (the group arrives split between the halves) -> Level Fun -> Poolrooms -> Level 79.
+    // Lights Out -> Levels 7 & 8 (everyone starts in the ocean; key, gate, instruments, door) -> Level Fun -> Poolrooms -> Level 79.
     for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", exit: "main" });
     const deep = await b.wait("level_transition", m => m.level === 14);
-    assert.deepEqual(new Set(Object.values(deep.deepSides as Record<string, number>)), new Set([7, 8]), "both halves get explorers");
+    assert.deepEqual(new Set(Object.values(deep.deepSides as Record<string, number>)), new Set([7]), "everyone arrives in the ocean");
     for (const client of [c, d, e]) await client.wait("level_transition", m => m.level === 14);
-    for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", level: 9 });
+    const deepState = async (c: Client, ok: (m: any) => boolean) => c.wait("deep_state", ok);
+    // The door is shut: the way out is refused.
+    await delay(215); b.moveDeep({ gx: CAVE_EXIT.gx, gz: CAVE_EXIT.gz - 1 }, -18.1);
+    await delay(200);
+    b.messages = b.messages.filter(m => m.type !== "exit_progress");
+    b.send({ type: "level_transition_request", exit: "main" });
+    await delay(400);
+    assert.equal(b.messages.filter(m => m.type === "exit_progress").length, 0, "no way out before the door opens");
+    // The gate won't open without the key; the key is only in its house.
+    await delay(215); c.moveDeep(SUMP_LOCK, SUMP_LOCK.y + 1); c.send({ type: "deep_action", level: 14, action: "sump" });
+    const keyHouse = HOUSES[deepKeyHouse(42)];
+    const wrongHouse = HOUSES[(deepKeyHouse(42) + 1) % HOUSES.length];
+    await delay(215); d.moveDeep(wrongHouse, SHELF.floor + 1.2); d.send({ type: "deep_action", level: 14, action: "key" });
+    await delay(215); d.moveDeep(keyHouse, SHELF.floor + 1.2); d.send({ type: "deep_action", level: 14, action: "key" });
+    let ds = await deepState(d, m => m.key === true);
+    assert.equal(ds.sumpOpen, false, "the gate stayed locked without the key");
+    await delay(215); c.send({ type: "deep_action", level: 14, action: "sump" });
+    ds = await deepState(c, m => m.sumpOpen === true);
+    // The instruments: a wrong one first resets, then the note's order opens the door.
+    const order = deepChimeOrder(42);
+    const ring = async (index: number) => {
+      await delay(1600); b.moveDeep(INSTRUMENTS[index], -18.1); await delay(100);
+      b.messages = b.messages.filter(m => m.type !== "deep_state");
+      b.send({ type: "deep_action", level: 14, action: "instrument", index });
+      return deepState(b, m => m.type === "deep_state");
+    };
+    ds = await ring(order[1]);
+    assert.equal(ds.chimes, 0, "out of order");
+    for (const [i, index] of order.entries()) { ds = await ring(index); assert.equal(ds.chimes, i + 1); }
+    assert.equal(ds.doorOpen, true, "rung in order, the door opens");
+    for (const client of [b, c, d, e]) { await delay(50); client.moveDeep(CAVE_EXIT, -18.1); }
+    await delay(215);
+    for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", exit: "main" });
     for (const client of [b, c, d, e]) await client.wait("level_transition", m => m.level === 9);
     for (const client of [b, c, d, e]) client.send({ type: "level_transition_request", level: 5 });
     for (const client of [b, c, d, e]) await client.wait("level_transition", m => m.level === 5);

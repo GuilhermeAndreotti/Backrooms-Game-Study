@@ -16,6 +16,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "./pbr/material";
 import { weatherCanvas } from "./surfaceTextures";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EMPTY_CHESS, fromFen, type ChessNetState, type PieceType } from "../shared/chess";
@@ -288,7 +289,7 @@ export class Lobby {
     }, [SIZE / 4, SIZE / 4]);
     const ground = new THREE.Mesh(
       this.track(new THREE.PlaneGeometry(SIZE, SIZE)),
-      this.track(new THREE.MeshStandardMaterial({ map: tex, roughness: 1 })),
+      this.track(pbr("grass", new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }), { world: true })),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
@@ -308,8 +309,8 @@ export class Lobby {
       g.stroke();
     });
     mesh.wrapS = mesh.wrapT = THREE.RepeatWrapping;
-    const steel = this.track(new THREE.MeshStandardMaterial({ color: 0x8d9497, roughness: 0.45, metalness: 0.6 }));
-    const concrete = this.track(new THREE.MeshStandardMaterial({ color: 0xa8a49a, roughness: 0.95 }));
+    const steel = this.track(pbr("metal", new THREE.MeshStandardMaterial({ color: 0x8d9497, roughness: 0.45, metalness: 0.6 })));
+    const concrete = this.track(pbr("concrete", new THREE.MeshStandardMaterial({ color: 0xa8a49a, roughness: 0.95 }), { world: true }));
     const sides: [number, number, number, number][] = [
       [minX, minZ, maxX, minZ], [maxX, minZ, maxX, maxZ], [maxX, maxZ, minX, maxZ], [minX, maxZ, minX, minZ],
     ];
@@ -324,7 +325,7 @@ export class Lobby {
       tex.needsUpdate = true;
       const net = new THREE.Mesh(
         this.track(new THREE.PlaneGeometry(len, height - 0.2)),
-        this.track(new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.02, side: THREE.DoubleSide, depthWrite: false, roughness: 0.5, metalness: 0.5 })),
+        this.track(pbr("paintedMetal", new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.02, side: THREE.DoubleSide, depthWrite: false, roughness: 0.5, metalness: 0.5 }))),
       );
       net.position.set(mx, 0.2 + (height - 0.2) / 2, mz);
       net.rotation.y = yaw;
@@ -389,8 +390,8 @@ export class Lobby {
     }
     const all = [...plants, ...hedge];
     const trees = all.filter((o) => o.tree);
-    const bark = this.track(new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 1, flatShading: true }));
-    const leaves = this.track(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }));
+    const bark = this.track(pbr("wood", new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 1, flatShading: true })));
+    const leaves = this.track(pbr("foliage", new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true })));
     const trunks = this.instanced(new THREE.CylinderGeometry(0.16, 0.24, 2.6, 6).translate(0, 1.3, 0), bark, trees.length);
     const canopyGeo = new THREE.IcosahedronGeometry(1, 0);
     const canopies = this.instanced(canopyGeo, leaves, trees.length * 2 + (all.length - trees.length));
@@ -413,8 +414,8 @@ export class Lobby {
 
     // Street lamps (unlit by day — just the fixture, no light source).
     const lampSpots = LOBBY.lamps;
-    const poles = this.instanced(new THREE.CylinderGeometry(0.06, 0.09, 5, 6).translate(0, 2.5, 0), this.track(new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.5, metalness: 0.6 })), lampSpots.length);
-    const heads = this.instanced(new THREE.BoxGeometry(0.7, 0.14, 0.32).translate(0.28, 5, 0), this.track(new THREE.MeshStandardMaterial({ color: 0x4a4f54, emissive: 0xfff2c4, emissiveIntensity: 0.15, roughness: 0.4 })), lampSpots.length);
+    const poles = this.instanced(new THREE.CylinderGeometry(0.06, 0.09, 5, 6).translate(0, 2.5, 0), this.track(pbr("paintedMetal", new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.5, metalness: 0.6 }))), lampSpots.length);
+    const heads = this.instanced(new THREE.BoxGeometry(0.7, 0.14, 0.32).translate(0.28, 5, 0), this.track(pbr("paintedMetal", new THREE.MeshStandardMaterial({ color: 0x4a4f54, emissive: 0xfff2c4, emissiveIntensity: 0.15, roughness: 0.4 }))), lampSpots.length);
     lampSpots.forEach(([x, z], i) => {
       // Lean the head toward the plot's middle.
       q.setFromAxisAngle(up, Math.atan2(-(24 - z), 28 - x));
@@ -430,7 +431,7 @@ export class Lobby {
       g.fillStyle = "#7d8790";
       for (let y = 6; y < 128; y += 12) for (let x = 5; x < 64; x += 12) g.fillRect(x, y, 7, 7);
     });
-    const blocks = this.instanced(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), this.track(new THREE.MeshStandardMaterial({ map: windows, roughness: 0.9 })), 34);
+    const blocks = this.instanced(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), this.track(pbr("concrete", new THREE.MeshStandardMaterial({ map: windows, roughness: 0.9 }), { world: true })), 34);
     for (let i = 0; i < 34; i++) {
       const a = (i / 34) * Math.PI * 2 + rand() * 0.12;
       const r = 100 + rand() * 60;
@@ -459,12 +460,12 @@ export class Lobby {
       g.strokeStyle = "#8b867b"; g.lineWidth = 3;
       g.strokeRect(0, 0, 64, 64); g.strokeRect(64, 0, 64, 64); g.strokeRect(0, 64, 64, 64); g.strokeRect(64, 64, 64, 64);
     }, [w / 2, d / 2]);
-    const plaza = new THREE.Mesh(this.track(new THREE.PlaneGeometry(w, d)), this.track(new THREE.MeshStandardMaterial({ map: slabs, roughness: 0.9 })));
+    const plaza = new THREE.Mesh(this.track(new THREE.PlaneGeometry(w, d)), this.track(pbr("concrete", new THREE.MeshStandardMaterial({ map: slabs, roughness: 0.9 }), { world: true })));
     plaza.rotation.x = -Math.PI / 2;
     plaza.position.set((minX + maxX) / 2, 0.012, (minZ + maxZ) / 2);
     plaza.receiveShadow = true;
     this.group.add(plaza);
-    const kerb = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.18, 0.06, d)), this.track(new THREE.MeshStandardMaterial({ color: 0x9d998f, roughness: 0.95 })));
+    const kerb = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.18, 0.06, d)), this.track(pbr("concrete", new THREE.MeshStandardMaterial({ color: 0x9d998f, roughness: 0.95 }), { world: true })));
     kerb.position.set(minX, 0.03, (minZ + maxZ) / 2);
     this.group.add(kerb);
 
@@ -473,7 +474,7 @@ export class Lobby {
     const root = new THREE.Group();
     root.position.set(x, 0, z);
     this.group.add(root);
-    const body = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.0, 1.9, 0.75)), this.track(new THREE.MeshStandardMaterial({ color: 0x2f6f8f, roughness: 0.5, metalness: 0.3 })));
+    const body = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.0, 1.9, 0.75)), this.track(pbr("paintedMetal", new THREE.MeshStandardMaterial({ color: 0x2f6f8f, roughness: 0.5, metalness: 0.3 }))));
     body.position.y = 0.95;
     root.add(body);
     const front = this.canvasTexture(128, 256, (g) => {
@@ -489,7 +490,7 @@ export class Lobby {
       g.fillStyle = "#222"; g.fillRect(104, 70, 18, 90);
       g.fillStyle = "#111"; g.fillRect(10, 222, 86, 24);
     });
-    const glass = new THREE.Mesh(this.track(new THREE.PlaneGeometry(0.9, 1.8)), this.track(new THREE.MeshStandardMaterial({ map: front, emissive: 0xffffff, emissiveMap: front, emissiveIntensity: 0.35, roughness: 0.25 })));
+    const glass = new THREE.Mesh(this.track(new THREE.PlaneGeometry(0.9, 1.8)), this.track(pbr("screen", new THREE.MeshStandardMaterial({ map: front, emissive: 0xffffff, emissiveMap: front, emissiveIntensity: 0.35, roughness: 0.25 }))));
     glass.position.set(0, 0.97, 0.376);
     root.add(glass);
   }
@@ -498,8 +499,8 @@ export class Lobby {
   private buildBleachers() {
     const { x, z, length } = LOBBY.bleachers;
     // Low metalness: there's no environment map to reflect, so real metal values just render black.
-    const alu = this.track(new THREE.MeshStandardMaterial({ color: 0xd4d8db, roughness: 0.4, metalness: 0.25 }));
-    const frame = this.track(new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.6, metalness: 0.5 }));
+    const alu = this.track(pbr("metal", new THREE.MeshStandardMaterial({ color: 0xd4d8db, roughness: 0.4, metalness: 0.25 })));
+    const frame = this.track(pbr("darkMetal", new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.6, metalness: 0.5 })));
     const seat = this.track(new THREE.BoxGeometry(length, 0.05, 0.34));
     const riser = this.track(new THREE.BoxGeometry(length, 0.42, 0.02));
     for (let row = 0; row < 3; row++) {
@@ -538,9 +539,9 @@ export class Lobby {
     root.rotation.y = -Math.PI / 2; // local +Z (the doors) -> world -X
     this.group.add(root);
 
-    const wood = this.track(new THREE.MeshStandardMaterial({ color: 0x6e4526, roughness: 0.65 }));
-    const dark = this.track(new THREE.MeshStandardMaterial({ color: 0x3b2414, roughness: 0.75 }));
-    const brass = this.track(new THREE.MeshStandardMaterial({ color: 0xc9a13a, roughness: 0.3, metalness: 0.85 }));
+    const wood = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: 0x6e4526, roughness: 0.65 })));
+    const dark = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: 0x3b2414, roughness: 0.75 })));
+    const brass = this.track(pbr("polishedMetal", new THREE.MeshStandardMaterial({ color: 0xc9a13a, roughness: 0.3, metalness: 0.85 })));
     const th = 0.04, plinth = 0.12;
     const box = (w: number, h: number, d: number, mat: THREE.Material, px: number, py: number, pz: number, parent: THREE.Object3D = root) => {
       const mesh = new THREE.Mesh(this.track(new THREE.BoxGeometry(w, h, d)), mat);
@@ -563,7 +564,7 @@ export class Lobby {
       g.strokeStyle = "rgba(255,220,170,0.18)"; g.lineWidth = 1;
       for (let i = 0; i < 18; i++) { g.beginPath(); g.moveTo(0, i * 9 + 3); g.bezierCurveTo(20, i * 9 + 6, 44, i * 9, 64, i * 9 + 4); g.stroke(); }
     });
-    const doorMat = this.track(new THREE.MeshStandardMaterial({ map: panel, roughness: 0.6 }));
+    const doorMat = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ map: panel, roughness: 0.6 })));
     const doorW = width / 2 - 0.01, doorH = height - plinth - 0.04;
     for (const side of [-1, 1]) {
       const hinge = new THREE.Group();
@@ -583,15 +584,15 @@ export class Lobby {
     root.add(rail);
     const suitGeo = this.track(new THREE.BoxGeometry(0.06, 0.95, 0.4));
     [0xdeb81d, 0xd94f2b, 0x2f6f8f, 0x8a3ab0, 0x3f7d3a].forEach((col, i) => {
-      const mat = this.track(new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 }));
+      const mat = this.track(pbr("fabric", new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 })));
       box(0.06, 0.95, 0.4, mat, -width / 2 + 0.16 + i * 0.1, height - 1.07, 0).geometry = suitGeo;
     });
-    const tie = this.track(new THREE.MeshStandardMaterial({ color: 0xa81c2e, roughness: 0.6 }));
+    const tie = this.track(pbr("fabric", new THREE.MeshStandardMaterial({ color: 0xa81c2e, roughness: 0.6 })));
     box(0.02, 0.6, 0.07, tie, width / 2 - 0.25, height - 0.88, 0.05);
-    box(0.02, 0.5, 0.07, this.track(new THREE.MeshStandardMaterial({ color: 0x15151a })), width / 2 - 0.2, height - 0.83, -0.05);
+    box(0.02, 0.5, 0.07, this.track(pbr("fabric", new THREE.MeshStandardMaterial({ color: 0x15151a }))), width / 2 - 0.2, height - 0.83, -0.05);
 
     // A top hat left on the hat shelf, and one more on top of the cabinet.
-    const hatMat = this.track(new THREE.MeshStandardMaterial({ color: 0x15151a, roughness: 0.45 }));
+    const hatMat = this.track(pbr("fabric", new THREE.MeshStandardMaterial({ color: 0x15151a, roughness: 0.45 })));
     const brim = this.track(new THREE.CylinderGeometry(0.2, 0.2, 0.015, 14));
     const crown = this.track(new THREE.CylinderGeometry(0.11, 0.115, 0.22, 12));
     for (const [hx, hy] of [[-0.45, height - 0.4], [0.3, height + 0.08]] as const) {
@@ -606,7 +607,7 @@ export class Lobby {
       g.fillStyle = "#3b2a06"; g.font = "bold 26px Georgia, serif"; g.textAlign = "center"; g.textBaseline = "middle";
       g.fillText(t("wardrobe.sign"), 128, 26);
     });
-    const sign = new THREE.Mesh(this.track(new THREE.PlaneGeometry(0.62, 0.115)), this.track(new THREE.MeshStandardMaterial({ map: plate, roughness: 0.35, metalness: 0.6 })));
+    const sign = new THREE.Mesh(this.track(new THREE.PlaneGeometry(0.62, 0.115)), this.track(pbr("polishedMetal", new THREE.MeshStandardMaterial({ map: plate, roughness: 0.35, metalness: 0.6 }))));
     sign.position.set(0, height + 0.04, depth / 2 + 0.042);
     root.add(sign);
   }
@@ -637,7 +638,7 @@ export class Lobby {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     const geo = this.track(new THREE.PlaneGeometry(length, width));
-    const mat = this.track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+    const mat = this.track(pbr("fabric", new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 })));
     const field = new THREE.Mesh(geo, mat);
     field.rotation.x = -Math.PI / 2;
     field.position.set(cx, 0.02, cz);
@@ -649,7 +650,7 @@ export class Lobby {
     const { cx, cz, length } = LOBBY.field;
     const half = LOBBY.goalWidth / 2;
     const depth = LOBBY.goalDepth;
-    const postMat = this.track(new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.4, metalness: 0.3 }));
+    const postMat = this.track(pbr("paintedMetal", new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.4, metalness: 0.3 })));
     const netMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.35 }));
     const postGeo = this.track(new THREE.CylinderGeometry(0.07, 0.07, 2.4, 8));
     const barGeo = this.track(new THREE.CylinderGeometry(0.07, 0.07, LOBBY.goalWidth, 8));
@@ -687,7 +688,7 @@ export class Lobby {
   }
 
   private buildBenches() {
-    const woodMat = this.track(new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 0.8 }));
+    const woodMat = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 0.8 })));
     const seat = this.track(new THREE.BoxGeometry(4, 0.12, 0.6));
     const leg = this.track(new THREE.BoxGeometry(0.12, 0.45, 0.5));
     const { cx, cz, width } = LOBBY.field;
@@ -717,7 +718,7 @@ export class Lobby {
     root.rotation.y = -Math.PI / 2; // local +Z (the glass's front) -> world -X
     this.group.add(root);
 
-    const wood = this.track(new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.7 }));
+    const wood = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.7 })));
     const bottom = 0.15;
     const glass = new Reflector(this.track(new THREE.PlaneGeometry(width, height)), {
       textureWidth: 768,
@@ -761,7 +762,7 @@ export class Lobby {
    */
   private buildCheatTerminal() {
     const { x, z } = LOBBY.terminal;
-    const metalMat = this.track(new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.6, metalness: 0.5 }));
+    const metalMat = this.track(pbr("darkMetal", new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.6, metalness: 0.5 })));
 
     const post = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.09, 0.11, 1.05, 8)), metalMat);
     post.position.set(x, 0.525, z);
@@ -910,11 +911,11 @@ export class Lobby {
   private buildTable(at: { x: number; z: number }, theme: TableTheme): ChessTableView {
     const { x, z } = at;
     const { top, size, board, seatDist } = CHESS;
-    const wood = this.track(new THREE.MeshStandardMaterial({ color: theme.wood, roughness: 0.7 }));
-    const dark = this.track(new THREE.MeshStandardMaterial({ color: theme.dark, roughness: 0.6 }));
+    const wood = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: theme.wood, roughness: 0.7 })));
+    const dark = this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: theme.dark, roughness: 0.6 })));
     const mat = {
-      w: this.track(new THREE.MeshStandardMaterial({ color: theme.pieceW, roughness: 0.35 })),
-      b: this.track(new THREE.MeshStandardMaterial({ color: theme.pieceB, roughness: 0.3 })),
+      w: this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: theme.pieceW, roughness: 0.35 }))),
+      b: this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ color: theme.pieceB, roughness: 0.3 }))),
     };
     const root = new THREE.Group();
     root.position.set(x, 0, z);
@@ -951,7 +952,7 @@ export class Lobby {
     const tex = this.track(new THREE.CanvasTexture(c));
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
-    const boardMesh = new THREE.Mesh(this.track(new THREE.PlaneGeometry(board * (1024 / (1024 - border * 2)), board * (1024 / (1024 - border * 2)))), this.track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 })));
+    const boardMesh = new THREE.Mesh(this.track(new THREE.PlaneGeometry(board * (1024 / (1024 - border * 2)), board * (1024 / (1024 - border * 2)))), this.track(pbr("varnishedWood", new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 }))));
     boardMesh.rotation.x = -Math.PI / 2;
     boardMesh.position.y = top + 0.004;
     root.add(boardMesh);
@@ -971,8 +972,8 @@ export class Lobby {
     const pieces = new THREE.Group();
     this.group.add(pieces);
     // A chair on each side, and a name plate on the table's edge facing it.
-    const seatMat = this.track(new THREE.MeshStandardMaterial({ color: theme.power ? 0x2a2438 : 0x4a2f1a, roughness: 0.8 }));
-    const cushion = this.track(new THREE.MeshStandardMaterial({ color: theme.cushion, roughness: 0.95 }));
+    const seatMat = this.track(pbr("wood", new THREE.MeshStandardMaterial({ color: theme.power ? 0x2a2438 : 0x4a2f1a, roughness: 0.8 })));
+    const cushion = this.track(pbr("fabric", new THREE.MeshStandardMaterial({ color: theme.cushion, roughness: 0.95 })));
     const chairBase = this.track(new THREE.BoxGeometry(0.5, 0.06, 0.5));
     const chairBack = this.track(new THREE.BoxGeometry(0.5, 0.55, 0.06));
     const chairLeg = this.track(new THREE.BoxGeometry(0.06, 0.45, 0.06));
@@ -1015,13 +1016,13 @@ export class Lobby {
       view.lamp = lampMat;
       view.fxMats = {
         ghost: {
-          w: this.track(new THREE.MeshStandardMaterial({ color: theme.pieceW, roughness: 0.35, transparent: true, opacity: 0.38, emissive: 0x6650aa, emissiveIntensity: 0.4 })),
-          b: this.track(new THREE.MeshStandardMaterial({ color: theme.pieceB, roughness: 0.3, transparent: true, opacity: 0.45, emissive: 0x6650aa, emissiveIntensity: 0.4 })),
+          w: this.track(pbr("glossPlastic", new THREE.MeshStandardMaterial({ color: theme.pieceW, roughness: 0.35, transparent: true, opacity: 0.38, emissive: 0x6650aa, emissiveIntensity: 0.4 }))),
+          b: this.track(pbr("glossPlastic", new THREE.MeshStandardMaterial({ color: theme.pieceB, roughness: 0.3, transparent: true, opacity: 0.45, emissive: 0x6650aa, emissiveIntensity: 0.4 }))),
         },
-        ice: this.track(new THREE.MeshStandardMaterial({ color: 0x9fdcff, roughness: 0.1, transparent: true, opacity: 0.42, emissive: 0x2a6a9a, emissiveIntensity: 0.35, depthWrite: false })),
+        ice: this.track(pbr("crystal", new THREE.MeshStandardMaterial({ color: 0x9fdcff, roughness: 0.1, transparent: true, opacity: 0.42, emissive: 0x2a6a9a, emissiveIntensity: 0.35, depthWrite: false }))),
         shield: this.track(new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.85 })),
-        wet: this.track(new THREE.MeshStandardMaterial({ color: 0x1a2a3a, roughness: 0.05, metalness: 0.4, transparent: true, opacity: 0.8 })),
-        cone: this.track(new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 })),
+        wet: this.track(pbr("liquid", new THREE.MeshStandardMaterial({ color: 0x1a2a3a, roughness: 0.05, metalness: 0.4, transparent: true, opacity: 0.8 }))),
+        cone: this.track(pbr("plastic", new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 }))),
       };
     }
     return view;
@@ -1139,7 +1140,7 @@ export class Lobby {
     tex.colorSpace = THREE.SRGBColorSpace;
     const ball = new THREE.Mesh(
       this.track(new THREE.SphereGeometry(BALL_RADIUS, 20, 14)),
-      this.track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5 }))
+      this.track(pbr("screen", new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5 })))
     );
     ball.castShadow = true;
     ball.position.set(this.x, BALL_RADIUS + 0.02, this.z);

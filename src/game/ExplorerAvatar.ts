@@ -13,6 +13,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "./pbr/material";
 import { buildHazmatSuit } from "./explorerSuit";
 import { WanderingEntity, type SkinBodyChoice } from "./WanderingEntity";
 import { ALL_ENTITY_TYPES } from "../shared/entityTypes";
@@ -98,7 +99,9 @@ export function buildExplorerAvatar({ name, suitColor, face, monsterSkin, outfit
 
 type Mat = THREE.Material;
 const std = (color: number, extra: THREE.MeshStandardMaterialParameters = {}) =>
-  new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.05, flatShading: true, ...extra });
+  // Authored metalness says which accessories are metal; the rest is cloth, felt and plastic.
+  pbr((extra.metalness ?? 0) >= 0.4 ? "polishedMetal" : (extra.roughness ?? 0.6) >= 0.75 ? "fabric" : "plastic",
+    new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.05, flatShading: true, ...extra }));
 
 function put(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: Mat, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.Mesh {
   const m = new THREE.Mesh(geo, mat);
@@ -229,7 +232,7 @@ const FACE: Record<string, (h: THREE.Object3D) => void> = {
   monocle(h) {
     const gold = std(0xe2b02a, { metalness: 0.9, roughness: 0.25 });
     put(h, new THREE.TorusGeometry(0.042, 0.007, 6, 18), gold, 0.06, 0.04, 0.226);
-    put(h, new THREE.CircleGeometry(0.04, 16), new THREE.MeshStandardMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.35, metalness: 0.9, roughness: 0.05 }), 0.06, 0.04, 0.224);
+    put(h, new THREE.CircleGeometry(0.04, 16), pbr("glass", new THREE.MeshStandardMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.35, metalness: 0.9, roughness: 0.05 })), 0.06, 0.04, 0.224);
     put(h, new THREE.CylinderGeometry(0.003, 0.003, 0.17, 4), gold, 0.11, -0.06, 0.2, 0.15, 0, 0.35);
   },
   mustache(h) {
@@ -308,7 +311,7 @@ const NECK: Record<string, (s: THREE.Object3D) => void> = {
       g.fillStyle = "#3a2a08"; g.fillRect(9, 9, 4, 6); g.fillRect(19, 9, 4, 6);
       g.fillRect(8, 20, 16, 3); g.fillRect(6, 17, 3, 4); g.fillRect(23, 17, 3, 4);
     });
-    put(s, new THREE.CylinderGeometry(0.045, 0.045, 0.014, 14), [gold, new THREE.MeshStandardMaterial({ map: smile, metalness: 0.8, roughness: 0.3 }), gold] as unknown as Mat, 0, 0.53, 0.272, Math.PI / 2 - 0.06);
+    put(s, new THREE.CylinderGeometry(0.045, 0.045, 0.014, 14), [gold, pbr("polishedMetal", new THREE.MeshStandardMaterial({ map: smile, metalness: 0.8, roughness: 0.3 })), gold] as unknown as Mat, 0, 0.53, 0.272, Math.PI / 2 - 0.06);
   },
 };
 
@@ -361,8 +364,8 @@ const BACK: Record<string, (s: THREE.Object3D, anim: THREE.Object3D[]) => void> 
       g.fillStyle = "#7a4a24"; g.font = "bold 14px monospace"; g.textAlign = "center";
       g.fillText("ALMOND", 64, 14); g.fillText("WATER", 64, 28);
     });
-    const plastic = new THREE.MeshStandardMaterial({ color: 0xeadfc0, transparent: true, opacity: 0.8, roughness: 0.25 });
-    const jug = put(s, new THREE.CylinderGeometry(0.11, 0.11, 0.3, 12), [new THREE.MeshStandardMaterial({ map: label, roughness: 0.6 }), plastic, plastic] as unknown as Mat, 0, 0.32, -0.38);
+    const plastic = pbr("glossPlastic", new THREE.MeshStandardMaterial({ color: 0xeadfc0, transparent: true, opacity: 0.8, roughness: 0.25 }));
+    const jug = put(s, new THREE.CylinderGeometry(0.11, 0.11, 0.3, 12), [pbr("paper", new THREE.MeshStandardMaterial({ map: label, roughness: 0.6 })), plastic, plastic] as unknown as Mat, 0, 0.32, -0.38);
     jug.rotation.y = Math.PI;
     put(s, new THREE.CylinderGeometry(0.035, 0.05, 0.06, 10), plastic, 0, 0.5, -0.38);
     put(s, new THREE.CylinderGeometry(0.038, 0.038, 0.03, 10), std(0x2f6f8f), 0, 0.545, -0.38);
@@ -383,7 +386,7 @@ const BACK: Record<string, (s: THREE.Object3D, anim: THREE.Object3D[]) => void> 
       g.beginPath(); g.arc(32, 32, 14, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke();
     });
     face.offset.x = 0.25; // put the smile on the side that faces forward
-    const ball = put(pivot, new THREE.SphereGeometry(0.16, 14, 10), new THREE.MeshStandardMaterial({ map: face, roughness: 0.3 }), 0, 1.12, 0);
+    const ball = put(pivot, new THREE.SphereGeometry(0.16, 14, 10), pbr("balloon", new THREE.MeshStandardMaterial({ map: face, roughness: 0.3 })), 0, 1.12, 0);
     ball.scale.set(1, 1.15, 1);
     put(pivot, new THREE.ConeGeometry(0.025, 0.04, 6), std(0xf5cf1d), 0, 0.95, 0, Math.PI);
     pivot.userData.sway = 1;

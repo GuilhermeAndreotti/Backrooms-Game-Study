@@ -1,9 +1,16 @@
 import * as THREE from "three";
 import { CREATURE_COLORS, creatureSurface, SURFACE_SCALE, type CreatureSurface } from "./surfaceProfile";
+import { patchScatter, pbr, pbrForKey } from "../pbr/material";
 import { getQualityProfile, type QualityLevel } from "../Quality";
 
 const maps = new Map<CreatureSurface, { color: THREE.Texture; surface: THREE.Texture }>();
 const detail = { value: 1 };
+/** Light bleeding through living tissue: blood-red in flesh, paler through bone. */
+const SCATTER: Partial<Record<CreatureSurface, THREE.Color>> = {
+  skin: new THREE.Color(0xff5a38).multiplyScalar(0.35),
+  flesh: new THREE.Color(0xff3020).multiplyScalar(0.3),
+  bone: new THREE.Color(0xffd9a0).multiplyScalar(0.2),
+};
 let anisotropy = 4;
 
 function textures(kind: CreatureSurface) {
@@ -50,8 +57,13 @@ export function applyCreatureMaterial<T extends THREE.Material>(material: T, nam
     material.roughness = 0.16;
     material.metalness = 0;
     material.emissiveIntensity = Math.min(material.emissiveIntensity, 0.28);
+    return pbr("eye", material);
   }
-  if (kind === "none") return material;
+  // Buttons, buckles, badges: ordinary objects, not creature hide.
+  if (kind === "none") {
+    material.userData.creaturePBR = undefined;
+    return pbrForKey(name, material);
+  }
   if (kind !== "chitin") material.metalness = 0;
   if (kind === "cloth") material.roughness = 0.95;
   // Existing authored faces, pinstripes and badges keep their UV colour artwork.
@@ -59,7 +71,12 @@ export function applyCreatureMaterial<T extends THREE.Material>(material: T, nam
   const pair = textures(kind);
   // Height is in metres: pores are sub-millimetre, not centimetre-scale craters.
   const relief = kind === "cloth" ? 0.00035 : kind === "bone" ? 0.0002 : 0.00065;
+  const scatter = SCATTER[kind];
   material.onBeforeCompile = (shader) => {
+    if (scatter) {
+      shader.uniforms.pbrScatter = { value: scatter };
+      patchScatter(shader);
+    }
     shader.uniforms.creatureColor = { value: pair.color };
     shader.uniforms.creatureSurface = { value: pair.surface };
     shader.uniforms.creatureDetail = detail;
@@ -93,9 +110,13 @@ export function applyCreatureMaterial<T extends THREE.Material>(material: T, nam
         float cd = dot(cx, cr1);
         vec3 cg = sign(cd) * (dFdx(creatureData.g) * cr1 + dFdy(creatureData.g) * cr2);
         normal = normalize(max(abs(cd), 0.00000001) * normal - cg * ${relief} * creatureDetail);
-      }`);
+      }`)
+      .replace("#include <aomap_fragment>", `#include <aomap_fragment>
+      // Folds and pores see less of the room.
+      reflectedLight.indirectDiffuse *= mix(0.6, 1.0, creatureData.b);
+      reflectedLight.indirectSpecular *= mix(0.4, 1.0, creatureData.b);`);
   };
-  material.customProgramCacheKey = () => `creature-pbr-2:${kind}:${useColor}`;
+  material.customProgramCacheKey = () => `creature-pbr-3:${kind}:${useColor}`;
   material.needsUpdate = true;
   return material;
 }

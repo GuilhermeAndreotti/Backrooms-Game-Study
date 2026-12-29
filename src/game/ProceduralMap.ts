@@ -28,6 +28,8 @@ import { FUN_EXIT, FUN_RECTS, FUN_SPAWN } from "./levels/funLayout";
 import * as Decor from "./LevelDecor";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { pbr, pbrForKey } from "./pbr/material";
+import type { SurfaceId } from "./pbr/surfaces";
 import { SolidCellGrid, applySurfaceWeathering, SurfaceWeathering } from "./SurfaceShading";
 import * as Surfaces from "./surfaceTextures";
 import type { OfficeSkyline } from "./officeWindow";
@@ -454,6 +456,8 @@ export class ProceduralMap {
   public deepLadderDown = false;
   /** Levels 7 & 8: the sump's gate is open (room state). */
   public deepSumpOpen = false;
+  /** Levels 7 & 8: the door at the 9th Road's end is open (room state: the instruments were rung in order). */
+  public deepDoorOpen = false;
   /** Levels 7 & 8: which half this explorer arrives in (from the server; picks the spawn). */
   public deepSide: 7 | 8 = 7;
   /** The shutter on the Poolrooms' exit landing has been rolled up (local: whoever reached it). */
@@ -763,7 +767,7 @@ export class ProceduralMap {
   private sharedMat<T extends THREE.Material>(key: string, build: () => T): T {
     let mat = this.sharedMaterials.get(key);
     if (!mat) {
-      mat = build();
+      mat = pbrForKey(key, build());
       this.sharedMaterials.set(key, mat);
     }
     return mat as T;
@@ -964,11 +968,11 @@ export class ProceduralMap {
     const desk = new THREE.Group();
 
     // Tabletop
-    const woodMaterial = new THREE.MeshStandardMaterial({
+    const woodMaterial = pbr("wood", new THREE.MeshStandardMaterial({
       color: 0x4d3224, // dark rustic wood
       roughness: 0.8,
       metalness: 0.05
-    });
+    }));
     const top = new THREE.Mesh(this.deskTopGeo, woodMaterial);
     top.position.set(0, 0.72, 0);
     top.castShadow = true;
@@ -976,11 +980,11 @@ export class ProceduralMap {
     desk.add(top);
 
     // 4 metal legs
-    const metalLegMat = new THREE.MeshStandardMaterial({
+    const metalLegMat = pbr("darkMetal", new THREE.MeshStandardMaterial({
       color: 0x1a1a1a,
       roughness: 0.6,
       metalness: 0.8
-    });
+    }));
 
     const legsPos = [
       [-0.55, 0.35, -0.28],
@@ -1104,19 +1108,10 @@ export class ProceduralMap {
     return new THREE.Points(geometry, material);
   }
 
-  /**
-   * Anisotropic filtering, and (quality permitting) a bump map read from the
-   * material's own colour texture: grout, carpet pile, concrete pits and
-   * stains then catch the flashlight and fixtures instead of looking printed
-   * on. Reusing the colour map costs no memory, only two extra texture taps.
-   */
-  private addSurfaceDetail(material: THREE.Material, bumpScale: number) {
+  /** Anisotropic filtering for the surfaces seen at grazing angles. Their relief comes from pbr/material.ts. */
+  private sharpenSurface(material: THREE.Material) {
     if (!(material instanceof THREE.MeshStandardMaterial) || !material.map) return;
     material.map.anisotropy = this.quality.anisotropy;
-    if (this.quality.surfaceRelief && !material.bumpMap) {
-      material.bumpMap = material.map;
-      material.bumpScale = bumpScale;
-    }
   }
 
   private createWallTexture(): THREE.Texture {
@@ -1431,36 +1426,36 @@ export class ProceduralMap {
     this.lampShadeGeo = new THREE.ConeGeometry(0.08, 0.12, 8);
 
     // Custom Materials for Props
-    this.fabricMaterial = new THREE.MeshStandardMaterial({
+    this.fabricMaterial = pbr("fabric", new THREE.MeshStandardMaterial({
       color: 0x615b49, // Dull office fabric hue
       roughness: 0.95,
       metalness: 0.0
-    });
+    }));
 
-    this.plasticMaterial = new THREE.MeshStandardMaterial({
+    this.plasticMaterial = pbr("plastic", new THREE.MeshStandardMaterial({
       color: 0x1f1d1d, // Matte dark grey plastic
       roughness: 0.7,
       metalness: 0.1
-    });
+    }));
 
-    this.metalMaterial = new THREE.MeshStandardMaterial({
+    this.metalMaterial = pbr("metal", new THREE.MeshStandardMaterial({
       color: 0x6e6e6e, // Industrial steel
       roughness: 0.4,
       metalness: 0.8
-    });
+    }));
 
     const boxTex = this.createCardboardTexture();
-    this.cardboardBoxMaterial = new THREE.MeshStandardMaterial({
+    this.cardboardBoxMaterial = pbr("cardboard", new THREE.MeshStandardMaterial({
       map: boxTex,
       roughness: 0.95,
       metalness: 0.0
-    });
+    }));
 
-    this.tapeMaterial = new THREE.MeshStandardMaterial({
+    this.tapeMaterial = pbr("glossPlastic", new THREE.MeshStandardMaterial({
       color: 0x241d13, // Packing tape brown
       roughness: 0.1,
       metalness: 0.3
-    });
+    }));
 
     this.anomalyMaterial = new THREE.MeshBasicMaterial({
       color: 0x1aff80, // Ghostly glitching green wireframe
@@ -1476,53 +1471,55 @@ export class ProceduralMap {
     const wallTex = isOfficeInterior ? this.createOfficeWallTexture()
       : this.level === 8 ? this.createBrickWallTexture()
       : this.level === 2 ? this.createRustedMetalWallTexture() : (this.level === 1 ? this.createConcreteWallTexture() : this.createWallTexture());
-    this.wallMaterial = new THREE.MeshStandardMaterial({
+    const wallSurface: SurfaceId = isOfficeInterior ? "plaster" : this.level === 8 ? "brick" : this.level === 2 ? "rustedMetal" : this.level === 1 ? "concrete" : "wallpaper";
+    this.wallMaterial = pbr(wallSurface, new THREE.MeshStandardMaterial({
       map: wallTex,
       roughness: this.level === 2 ? 0.6 : (this.level === 1 ? 0.72 : 0.85),
       metalness: this.level === 2 ? 0.35 : (this.level === 1 ? 0.25 : 0.05),
-    });
+    }), { world: true });
 
     if (this.level === 7) this.wallMaterial = createWallTileMaterial();
 
     // Dark wood baseboard/skirting molding
-    this.skirtingBoardMaterial = new THREE.MeshStandardMaterial({
+    this.skirtingBoardMaterial = pbr("wood", new THREE.MeshStandardMaterial({
       color: isOfficeInterior ? 0x3a3d42 : this.level === 2 ? 0x24180f : (this.level === 1 ? 0x222222 : 0x5a4d33),
       roughness: 0.9,
       metalness: 0.1,
-    });
+    }), { world: true });
 
     // Carpet/Concrete Floor: Muddy textured yellowish-brown carpet, stained factory cement, or rusted steel plates
     const carpetTex = isOfficeInterior ? this.createOfficeCarpetTexture()
       : this.level === 2 ? this.createRustedMetalFloorTexture() : (this.level === 1 ? this.createConcreteFloorTexture() : this.createCarpetTexture());
-    this.carpetMaterial = new THREE.MeshStandardMaterial({
+    const floorSurface: SurfaceId = this.level === 2 ? "rustedMetal" : this.level === 1 ? "concrete" : "carpet";
+    this.carpetMaterial = pbr(floorSurface, new THREE.MeshStandardMaterial({
       map: carpetTex,
       roughness: this.level === 2 ? 0.55 : (this.level === 1 ? 0.62 : 0.95),
       metalness: this.level === 2 ? 0.4 : (this.level === 1 ? 0.35 : 0.0),
-    });
+    }), { world: true });
 
     // Dark crimson red carpet for the mysterious Red Rooms
     const redCarpetTex = this.createRedCarpetTexture();
-    this.redCarpetMaterial = new THREE.MeshStandardMaterial({
+    this.redCarpetMaterial = pbr("carpet", new THREE.MeshStandardMaterial({
       map: redCarpetTex,
       roughness: 0.95,
       metalness: 0.0,
-    });
+    }), { world: true });
 
     // Ceiling/Corrugated Iron: Off-white acoustical textured tile panels, corrugated metal slats, or heavy rusted sheets
     const ceilingTex = this.level === 2 ? this.createRustedMetalCeilingTexture() : (this.level === 1 ? this.createMetalCeilingTexture() : this.createCeilingTexture());
-    this.ceilingMaterial = new THREE.MeshStandardMaterial({
+    const ceilingSurface: SurfaceId = this.level === 2 ? "rustedMetal" : this.level === 1 ? "metal" : "plaster";
+    this.ceilingMaterial = pbr(ceilingSurface, new THREE.MeshStandardMaterial({
       map: ceilingTex,
       roughness: this.level === 2 ? 0.65 : (this.level === 1 ? 0.45 : 0.85),
       metalness: this.level === 2 ? 0.4 : (this.level === 1 ? 0.8 : 0.0),
-    });
+    }), { world: true });
 
-    // Surface relief + sharper grazing angles on the surfaces you always see.
-    // Level 0's wallpaper is a flat print: only a hint of relief.
-    this.addSurfaceDetail(this.wallMaterial, this.level === 0 ? 0.5 : 0.9);
-    this.addSurfaceDetail(this.carpetMaterial, 1.2);
-    this.addSurfaceDetail(this.redCarpetMaterial, 1.2);
-    this.addSurfaceDetail(this.ceilingMaterial, 0.8);
-    this.addSurfaceDetail(this.cardboardBoxMaterial, 0.6);
+    // Sharper grazing angles on the surfaces you always see.
+    this.sharpenSurface(this.wallMaterial);
+    this.sharpenSurface(this.carpetMaterial);
+    this.sharpenSurface(this.redCarpetMaterial);
+    this.sharpenSurface(this.ceilingMaterial);
+    this.sharpenSurface(this.cardboardBoxMaterial);
 
     // Fluorescent Tubes
     // Brighter than white: on the filmic levels the diffuser sits above the
@@ -1535,20 +1532,20 @@ export class ProceduralMap {
     glassOn.color.multiplyScalar(1.9);
     this.fluorescentGlassOn = glassOn;
 
-    this.fluorescentGlassOff = new THREE.MeshStandardMaterial({
+    this.fluorescentGlassOff = pbr("glossPlastic", new THREE.MeshStandardMaterial({
       color: 0x5a5a56,
       map: diffuser,
       roughness: 0.5,
-    });
+    }));
 
     // Painted sheet steel: off-white in the offices and Level 0's tile grid,
     // dark and grimy in the industrial levels.
     const industrial = this.level === 1 || this.level === 2 || this.level === 8;
-    this.fluorescentCaseMaterial = new THREE.MeshStandardMaterial({
+    this.fluorescentCaseMaterial = pbr("paintedMetal", new THREE.MeshStandardMaterial({
       color: industrial ? 0x2c2a26 : 0xd8d4c4,
       roughness: industrial ? 0.7 : 0.55,
       metalness: industrial ? 0.4 : 0.1,
-    });
+    }));
 
     // Puddle, leak, drop and ripple assets for damp areas (Backrooms Level 0 classic moisture)
     this.puddleGeo = new THREE.CircleGeometry(0.85, 12);
@@ -1566,7 +1563,7 @@ export class ProceduralMap {
     // puddle (metalness 0.4) reflected nothing and rendered nearly black. A
     // thin, mostly clear film tinted like the floor it sits on, glossy enough
     // to catch the ceiling lights, with a soft edge.
-    this.puddleMaterial = new THREE.MeshStandardMaterial({
+    this.puddleMaterial = pbr("liquid", new THREE.MeshStandardMaterial({
       color: this.level === 9 ? 0x8a929a : 0x9a8d68,
       roughness: 0.06,
       metalness: 0.0,
@@ -1576,18 +1573,18 @@ export class ProceduralMap {
       alphaMap: this.puddleAlphaMap(),
       polygonOffset: true,
       polygonOffsetFactor: -1,
-    });
+    }));
 
     // Water damage soaked into the tile above each drip: lit like the ceiling
     // (so it never glows in the dark) and fading out at a ragged edge.
-    this.leakStainMaterial = new THREE.MeshStandardMaterial({
+    this.leakStainMaterial = pbr("plaster", new THREE.MeshStandardMaterial({
       color: 0x3a2c14,
       roughness: 0.95,
       transparent: true,
       opacity: 0.8,
       depthWrite: false,
       alphaMap: (this.puddleMaterial as THREE.MeshStandardMaterial).alphaMap,
-    });
+    }), { world: true });
 
     this.dropMaterial = new THREE.MeshBasicMaterial({
       color: 0x6e6042,      // muddy brown water drop
@@ -2743,13 +2740,14 @@ export class ProceduralMap {
   /** Levels 7 & 8: the hand-laid plan of deepLayout.ts. Water cells are WATER_ROOM; the rest is floor. */
   private carveDeep() {
     forEachDeepCell((gx, gz, cell) => {
-      const wet = cell.kind === "sea" || cell.kind === "tunnel" || cell.kind === "pool" || cell.kind === "gallery" || cell.kind === "stairs";
+      // Anything with water over it (the platform and the houses too); the tidal cells even while drained.
+      const wet = cell.water !== null || cell.kind === "gallery" || cell.kind === "stairs";
       this.grid[gx][gz] = wet ? CellType.WATER_ROOM : cell.kind === "hive" || cell.kind === "camp" ? CellType.ROOM_LARGE : CellType.CORRIDOR;
     });
     const spawn = this.deepSide === 8 ? SPAWN_8 : SPAWN_7;
     this.spawnGridX = spawn.gx;
     this.spawnGridZ = spawn.gz;
-    // The caves' way out is an exit cell; the ocean's (the trapdoor) is the director's.
+    // The way out: the alcove behind the door at the 9th Road's end (shut until the instruments open it).
     this.exitGridX = CAVE_EXIT.gx;
     this.exitGridZ = CAVE_EXIT.gz;
   }
@@ -3653,6 +3651,8 @@ export class ProceduralMap {
         if (this.hotel?.blocksMovement(gx, gz)) return true;
         // Levels 7 & 8: the sump's gate stays shut until a wheel opens it.
         if (this.deep && !this.deepSumpOpen && gx === SUMP_GATE.gx && gz === SUMP_GATE.gz) return true;
+        // ...and the door at the road's end until the instruments are rung in order.
+        if (this.deep && !this.deepDoorOpen && gx === this.exitGridX && gz === this.exitGridZ) return true;
         // Level 94's gates likewise (the barricade, the portcullis, the King's door).
         if (this.town && this.town.isBlocked(gx, gz)) return true;
         if (this.level === 8 && !this.level3GateOpen && gx === this.level3GateX && gz === this.level3GateZ) {
@@ -6627,32 +6627,32 @@ export class ProceduralMap {
   public createAlmondWaterBottleMesh(): THREE.Group {
     const group = new THREE.Group();
     // Bottle cylinder
-    const bodyMat = new THREE.MeshStandardMaterial({
+    const bodyMat = pbr("glass", new THREE.MeshStandardMaterial({
       color: 0x88ccff,
       roughness: 0.1,
       metalness: 0.9,
       transparent: true,
       opacity: 0.85
-    });
+    }));
     const bodyObj = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.35, 6), bodyMat);
     bodyObj.position.set(0, 0.175, 0);
     group.add(bodyObj);
 
     // Label wrapper
-    const labelMat = new THREE.MeshStandardMaterial({
+    const labelMat = pbr("paper", new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.95
-    });
+    }));
     const labelObj = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.16, 6), labelMat);
     labelObj.position.set(0, 0.16, 0);
     group.add(labelObj);
 
     // Cap
-    const capMat = new THREE.MeshStandardMaterial({
+    const capMat = pbr("plastic", new THREE.MeshStandardMaterial({
       color: 0xffdd44,
       roughness: 0.2,
       metalness: 0.8
-    });
+    }));
     const capObj = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.05, 6), capMat);
     capObj.position.set(0, 0.36, 0);
     group.add(capObj);
@@ -6671,11 +6671,11 @@ export class ProceduralMap {
   public createEnergyBarMesh(): THREE.Group {
     const group = new THREE.Group();
     // Wrap
-    const wrapMat = new THREE.MeshStandardMaterial({
+    const wrapMat = pbr("foil", new THREE.MeshStandardMaterial({
       color: 0xff3355,
       roughness: 0.3,
       metalness: 0.82
-    });
+    }));
     const bodyObj2 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.05, 0.12), wrapMat);
     bodyObj2.position.set(0, 0.025, 0);
     group.add(bodyObj2);
@@ -6695,21 +6695,21 @@ export class ProceduralMap {
     const group = new THREE.Group();
     
     // Border / Backing (white/beige paperboard)
-    const backMat = new THREE.MeshStandardMaterial({
+    const backMat = pbr("paper", new THREE.MeshStandardMaterial({
       color: 0xf5f5dc,
       roughness: 0.85,
       metalness: 0.05
-    });
+    }));
     const backing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.01, 0.28), backMat);
     backing.position.set(0, 0.005, 0);
     group.add(backing);
 
     // Inner picture area (sepia/faded dark grey)
-    const picMat = new THREE.MeshStandardMaterial({
+    const picMat = pbr("glossPlastic", new THREE.MeshStandardMaterial({
       color: 0x3d2c1e,
       roughness: 0.22,
       metalness: 0.08
-    });
+    }));
     const picture = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.012, 0.20), picMat);
     picture.position.set(0, 0.006, 0.02); // offset to match polaroid format
     group.add(picture);
@@ -6727,15 +6727,15 @@ export class ProceduralMap {
    */
   public createCassetteTapeMesh(): THREE.Group {
     const group = new THREE.Group();
-    const caseMat = new THREE.MeshStandardMaterial({
+    const caseMat = pbr("plastic", new THREE.MeshStandardMaterial({
       color: 0x1a1a1a,
       roughness: 0.7,
       metalness: 0.2
-    });
-    const labelMat = new THREE.MeshStandardMaterial({
+    }));
+    const labelMat = pbr("paper", new THREE.MeshStandardMaterial({
       color: 0xcccccc,
       roughness: 0.9
-    });
+    }));
     
     // Tape body
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.03, 0.12), caseMat);
@@ -6759,7 +6759,7 @@ export class ProceduralMap {
    */
   public createStrangeCrystalMesh(): THREE.Group {
     const group = new THREE.Group();
-    const crystalMat = new THREE.MeshStandardMaterial({
+    const crystalMat = pbr("crystal", new THREE.MeshStandardMaterial({
       color: 0x00ffcc,
       roughness: 0.1,
       metalness: 0.9,
@@ -6767,7 +6767,7 @@ export class ProceduralMap {
       emissiveIntensity: 0.6,
       transparent: true,
       opacity: 0.9
-    });
+    }));
     
     // Low poly crystal structure
     const geom = new THREE.ConeGeometry(0.06, 0.18, 5);
@@ -6792,17 +6792,17 @@ export class ProceduralMap {
    */
   public createLiquidPainMesh(): THREE.Group {
     const group = new THREE.Group();
-    const flaskMat = new THREE.MeshStandardMaterial({
+    const flaskMat = pbr("glass", new THREE.MeshStandardMaterial({
       color: 0xff0000,
       roughness: 0.2,
       metalness: 0.9,
       transparent: true,
       opacity: 0.8
-    });
-    const capMat = new THREE.MeshStandardMaterial({
+    }));
+    const capMat = pbr("rubber", new THREE.MeshStandardMaterial({
       color: 0x222222,
       roughness: 0.8
-    });
+    }));
     
     // Flask body
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.18, 6), flaskMat);
@@ -6831,11 +6831,11 @@ export class ProceduralMap {
    */
   public createDiaryPageMesh(): THREE.Group {
     const group = new THREE.Group();
-    const paperMat = new THREE.MeshStandardMaterial({
+    const paperMat = pbr("paper", new THREE.MeshStandardMaterial({
       color: 0xe6dfc3, // parchment color
       roughness: 0.95,
       metalness: 0.0
-    });
+    }));
     
     const page = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.005, 0.24), paperMat);
     page.rotation.y = Math.PI / 12;
@@ -6854,11 +6854,11 @@ export class ProceduralMap {
    */
   public createScrapOfNoteMesh(): THREE.Group {
     const group = new THREE.Group();
-    const paperMat = new THREE.MeshStandardMaterial({
+    const paperMat = pbr("paper", new THREE.MeshStandardMaterial({
       color: 0xd9cfa1, // darker, aged paper/parchment color
       roughness: 0.98,
       metalness: 0.0
-    });
+    }));
     
     const page = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.004, 0.16), paperMat);
     page.rotation.y = -Math.PI / 8;
@@ -6879,23 +6879,23 @@ export class ProceduralMap {
   private createBoilerMesh(rng: SeededRandom): THREE.Group {
     const boiler = new THREE.Group();
 
-    const metalDark = new THREE.MeshStandardMaterial({
+    const metalDark = pbr("darkMetal", new THREE.MeshStandardMaterial({
       color: 0x333333,
       roughness: 0.65,
       metalness: 0.95
-    });
+    }));
 
-    const copperMat = new THREE.MeshStandardMaterial({
+    const copperMat = pbr("polishedMetal", new THREE.MeshStandardMaterial({
       color: 0xb87333, // premium copper color
       roughness: 0.35,
       metalness: 0.95
-    });
+    }));
 
-    const brassMat = new THREE.MeshStandardMaterial({
+    const brassMat = pbr("polishedMetal", new THREE.MeshStandardMaterial({
       color: 0xcd7f32, // brass yellow-orange
       roughness: 0.25,
       metalness: 0.9
-    });
+    }));
 
     // 1. Core boiler chamber body using scaled unitBoxGeo
     const body = new THREE.Mesh(this.unitBoxGeo, metalDark);

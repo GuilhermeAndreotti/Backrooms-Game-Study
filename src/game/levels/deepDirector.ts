@@ -6,22 +6,24 @@
  * (deepAtmosphere.ts) or a mob's senses (mobs/deepMobs.ts), kept out of
  * GameEngine:
  *
- *  - The two halves at once: which one this explorer is in, the objective for
- *    it, and the field radio that lets the halves hear each other.
+ *  - The two halves in order: everyone starts in the ocean (7), finds the
+ *    sump gate's key in the drowned houses, unlocks the gate and swims through
+ *    to the caves (8), where the instruments, rung in the order of the camp's
+ *    note, open the door at the 9th Road's end. The objective follows that
+ *    chain; the field radio lets a group that got split hear each other.
  *  - The ocean: breath that runs out faster the deeper you are, the cold, the
  *    zones announced as you sink through them, and the Abyss — stay too deep
  *    and you black out and come to in the caves.
  *  - The caves: a weak flashlight on a draining battery (the camp recharges
  *    it), bad air, the Hands of Tar, and the tide in the gallery.
  *  - The shared puzzle, all room state through the server (deep_action /
- *    deep_state): the rope ladder, the three valves that drain the gallery,
- *    the sump's gate (a wheel on either side), the rock instruments (their
- *    sound travels through the mountain and lures Tiny away from the pipe
- *    ring) and the radio.
+ *    deep_state): the key, the sump's lock, the rock instruments and their
+ *    order (their sound also travels through the mountain and lures Tiny),
+ *    the door they open, the rope ladder, the three valves that drain the
+ *    gallery, and the radio.
  *  - The ocean's hunters, on the world authority: where Tiny and the Thing
  *    swim (each kept to its band), a lure, and a stun from a banged pipe.
- *  - The ways out: the trapdoor in the pipe ring (here) and the 9th Road's end
- *    (an ordinary exit cell, GameEngine's).
+ *  - The way out: the alcove behind that door (an ordinary exit cell, GameEngine's).
  */
 
 import * as THREE from "three";
@@ -36,10 +38,11 @@ import type { WaterRipples } from "../Water";
 import { EntityType } from "../../shared/entityTypes";
 import type { DeepWorld } from "./deepWorld";
 import { DeepAtmosphere, type Atmosphere, type DeepPlace } from "./deepAtmosphere";
+import { instrumentName } from "./deepCaves";
 import {
-  CHARGER_SPOT, DEEP_CELL, INSTRUMENTS, LADDER_SPOT, LURE_SPOT, MIDNIGHT_BOTTOM, PIPE_RING, RADIO_SPOT, RING_PILLARS,
-  SPAWN_8, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, TWILIGHT_BOTTOM, VALVES, VALVE_Y, CAVE_Y,
-  deepCellAt, deepZoneAt, setTideLevel, tideLevel, tidePhase, type DeepCell, type DeepZone,
+  CAVE_EXIT, CHARGER_SPOT, DEEP_CELL, HOUSES, INSTRUMENTS, LADDER_SPOT, LURE_SPOT, MIDNIGHT_BOTTOM, NOTE_SPOT, PIPE_RING,
+  RADIO_SPOT, RING_PILLARS, SHELF, SPAWN_8, SUMP_LOCK, TWILIGHT_BOTTOM, VALVES, VALVE_Y, CAVE_Y,
+  deepCellAt, deepChimeOrder, deepKeyHouse, deepZoneAt, setTideLevel, tideLevel, tidePhase, type DeepCell, type DeepZone,
 } from "./deepLayout";
 
 /** Seconds of air near the surface; each zone below spends it faster. */
@@ -58,9 +61,15 @@ const TAR_SECONDS = 2.4;
 /** Where the Abyss leaves you: cave cells along the 9th Road. */
 const ABYSS_WAKE: [number, number][] = [[63, 26], [79, 33], [71, 24], [79, 38]];
 
-export type DeepAction = "ladder" | "valve" | "sump" | "instrument" | "radio";
+export type DeepAction = "key" | "ladder" | "valve" | "sump" | "instrument" | "radio";
 
 export interface DeepState {
+  /** The sump gate's key has been found (the group's). */
+  key: boolean;
+  /** Instruments rung in the right order so far. */
+  chimes: number;
+  /** The door at the 9th Road's end is open. */
+  doorOpen: boolean;
   ladder: boolean;
   valves: number[];
   sumpOpen: boolean;
@@ -89,15 +98,13 @@ export interface DeepHost {
   authority(): boolean;
   entities(): WanderingEntity[];
   send(action: DeepAction, index?: number): void;
-  /** The ocean's way out (the trapdoor). */
-  escape(): void;
   shake(amount: number): void;
 }
 
 const cellCenter = (gx: number, gz: number) => ({ x: (gx + 0.5) * DEEP_CELL, z: (gz + 0.5) * DEEP_CELL });
 
 export class DeepDirector {
-  private state: DeepState = { ladder: false, valves: [], sumpOpen: false, radio: false, elapsed: 0, lure: 0 };
+  private state: DeepState = { key: false, chimes: 0, doorOpen: false, ladder: false, valves: [], sumpOpen: false, radio: false, elapsed: 0, lure: 0 };
   private readonly atmos: DeepAtmosphere;
   private readonly viewer = new THREE.Vector3();
   private readonly place: DeepPlace = { half: 7, eye: 0, submerged: false };
@@ -132,8 +139,14 @@ export class DeepDirector {
   /** Valve wheels being cranked (index -> seconds left), predicted locally. */
   private readonly cranking = new Map<number, number>();
 
+  /** The house with the key, and the instruments' order (both from the room's seed). */
+  private readonly keyHouse: { gx: number; gz: number };
+  private readonly chimeOrder: number[];
+
   constructor(private readonly world: DeepWorld, private readonly host: DeepHost) {
     host.scene.add(world.root);
+    this.keyHouse = HOUSES[deepKeyHouse(world.seed)];
+    this.chimeOrder = deepChimeOrder(world.seed);
     this.atmos = new DeepAtmosphere(host.scene, host.camera);
     this.applyState(this.state);
   }
@@ -157,11 +170,21 @@ export class DeepDirector {
     const drained = s.valves.length >= VALVES.length && this.state.valves.length < VALVES.length;
     const ladder = s.ladder && !this.state.ladder;
     const radio = s.radio && !this.state.radio;
+    const keyFound = s.key && !this.state.key;
+    const door = s.doorOpen && !this.state.doorOpen;
+    const chimed = !s.doorOpen && s.chimes !== this.state.chimes;
+    const prevChimes = this.state.chimes;
     this.state = { ...s, valves: [...s.valves] };
     map.deepLadderDown = s.ladder;
     map.deepSumpOpen = s.sumpOpen;
+    map.deepDoorOpen = s.doorOpen;
     this.world.setLadder(s.ladder);
     this.world.setSumpOpen(s.sumpOpen);
+    this.world.setKeyTaken(s.key);
+    this.world.setDoorOpen(s.doorOpen);
+    if (keyFound) { this.host.notify(t("deep.keyFound")); this.host.audio.playTerminalBeep(true); }
+    if (door) { this.host.notify(t("deep.doorOpen")); this.host.audio.playGrind("shutter", 0, 0.8); }
+    else if (chimed) this.host.notify(s.chimes > prevChimes ? t("deep.chimeOk", { n: s.chimes }) : t("deep.chimeWrong"));
     this.world.setValves(new Set(s.valves));
     this.world.setRadio(s.radio);
     if (opened) { this.host.notify(t("deep.sumpOpen")); this.host.audio.playGrind("bars", 0, 0.9); }
@@ -373,6 +396,7 @@ export class DeepDirector {
       } else if (kind === "sea") this.once("sea", "deep.zoneDaylight");
       if (kind === "island") this.once("island", "deep.island");
       if (kind === "platform") this.once("ring", "deep.ring");
+      if (kind === "house" || (kind === "sea" && cell.floor === SHELF.floor)) this.once("houses", "deep.houses");
     } else {
       this.once("caves", "deep.caves");
       if (kind === "camp") this.once("camp", "deep.camp");
@@ -387,6 +411,12 @@ export class DeepDirector {
     this.breath = 1;
     this.airDanger = 0;
     this.abyssTimer = 0;
+    if (kind === "abyss" && !this.state.sumpOpen) {
+      // Before the way into the caves is open, the Abyss gives you back to the surface.
+      const at = this.hasDry ? this.lastDry : this.host.player().position;
+      this.wake("deep.abyssSurface", at.x, at.z, 0.2);
+      return;
+    }
     if (kind === "abyss") {
       // The Abyss doesn't kill: you come to somewhere in the caves, far from where you were.
       const [sx, sz] = ABYSS_WAKE[Math.floor(Math.random() * ABYSS_WAKE.length)];
@@ -437,9 +467,9 @@ export class DeepDirector {
     const s = this.state;
     const drained = s.valves.length >= VALVES.length;
     let key: Parameters<typeof t>[0];
-    if (half === 7) key = !s.sumpOpen ? "deep.obj7.sump" : !drained ? "deep.obj7.valves" : "deep.obj7.out";
-    else key = !s.sumpOpen ? "deep.obj8.sump" : !drained ? "deep.obj8.tide" : "deep.obj8.road";
-    const text = t(key, { valves: s.valves.length });
+    if (half === 7) key = !s.key ? "deep.obj7.key" : !s.sumpOpen ? "deep.obj7.gate" : "deep.obj7.sump";
+    else key = !s.doorOpen ? "deep.obj8.chimes" : !drained ? "deep.obj8.tide" : "deep.obj8.road";
+    const text = t(key, { valves: s.valves.length, n: s.chimes });
     if (text !== this.lastObjective) { this.lastObjective = text; this.host.objective(text); }
   }
 
@@ -495,10 +525,11 @@ export class DeepDirector {
   }
 
   private ladderInReach(): boolean { return !this.state.ladder && this.near(LADDER_SPOT.gx, LADDER_SPOT.gz, 2.6); }
-  private trapdoorInReach(): boolean { return this.near(PIPE_RING.gx, PIPE_RING.gz, 2.4, PIPE_RING.floor + 1, 2.2); }
-  private sumpWheelInReach(): boolean {
-    return !this.state.sumpOpen && (this.near(SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 3, SUMP_WHEEL_SEA.y + 1) || this.near(SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 2.8, CAVE_Y + 1.7, 2));
-  }
+  private keyInReach(): boolean { return !this.state.key && this.near(this.keyHouse.gx, this.keyHouse.gz, 2.3, SHELF.floor + 1.2, 2.2); }
+  private lockInReach(): boolean { return !this.state.sumpOpen && this.near(SUMP_LOCK.gx, SUMP_LOCK.gz, 3, SUMP_LOCK.y + 1); }
+  private noteInReach(): boolean { return this.near(NOTE_SPOT.gx, NOTE_SPOT.gz, 2.4); }
+  /** In front of the shut door at the road's end (the cell before the alcove). */
+  private doorInReach(): boolean { return !this.state.doorOpen && this.near(CAVE_EXIT.gx, CAVE_EXIT.gz - 1, 2.2); }
   private valveInReach(): number {
     return VALVES.findIndex(([gx, gz], i) => !this.state.valves.includes(i) && !this.cranking.has(i) && this.near(gx, gz, 3.4, VALVE_Y));
   }
@@ -512,9 +543,11 @@ export class DeepDirector {
   interactionPrompt(): string | null {
     if (this.host.inactive()) return null;
     if (this.ladderInReach()) return t("act.deepLadder");
-    if (this.trapdoorInReach()) return t("act.deepTrapdoor");
+    if (this.keyInReach()) return t("act.deepKey");
+    if (this.lockInReach()) return t(this.state.key ? "act.deepSump" : "act.deepLocked");
     if (this.valveInReach() >= 0) return t("act.deepValve");
-    if (this.sumpWheelInReach()) return t("act.deepSump");
+    if (this.noteInReach()) return t("act.deepNote");
+    if (this.doorInReach()) return t("act.deepDoorLocked");
     if (this.instrumentInReach() >= 0) return t("act.deepInstrument");
     if (this.radioInReach()) return t("act.deepRadio");
     if (this.chargerInReach()) return t("act.deepCharge");
@@ -531,9 +564,23 @@ export class DeepDirector {
       this.host.send("ladder");
       return true;
     }
-    if (this.trapdoorInReach()) {
-      audio.playGlitchNoclipSound();
-      this.host.escape();
+    if (this.keyInReach()) {
+      this.host.send("key");
+      return true;
+    }
+    if (this.lockInReach()) {
+      if (!this.state.key) { this.host.notify(t("deep.gateLocked")); return true; }
+      audio.playGrind("bars", 0, 0.8);
+      this.host.noise(p.x, p.z, 0.8, "prop");
+      this.host.send("sump");
+      return true;
+    }
+    if (this.noteInReach()) {
+      this.host.notify(t("deep.note", { order: this.chimeOrder.map((i) => instrumentName(i)).join(" → ") }));
+      return true;
+    }
+    if (this.doorInReach()) {
+      this.host.notify(t("deep.doorLocked"));
       return true;
     }
     const valve = this.valveInReach();
@@ -545,12 +592,6 @@ export class DeepDirector {
       // Cranking a rusted valve is loud: whatever hunts by ear hears it.
       this.host.noise(c.x, c.z, 0.75, "prop");
       this.host.send("valve", valve);
-      return true;
-    }
-    if (this.sumpWheelInReach()) {
-      audio.playGrind("bars", 0, 0.8);
-      this.host.noise(p.x, p.z, 0.8, "prop");
-      this.host.send("sump");
       return true;
     }
     const ins = this.instrumentInReach();

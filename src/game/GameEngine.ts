@@ -66,6 +66,7 @@ import { ANIMATION_CELLS, KING_THRONE, townRelocationCells } from "./levels/town
 import { MOB_DEFS } from "./mobs/registry";
 import { preloadCreatureAssets, releaseCreatureAsset, setCreatureAssetQuality } from "./mobs/creatureAssets";
 import { setCreatureMaterialQuality } from "./mobs/creatureMaterials";
+import { disposePbr, setPbrQuality } from "./pbr/material";
 import { createSmiler, animateSmiler, disposeSmilerAssets } from "./mobs/smiler";
 import type { SpaceConsoleId, SpaceTarget, SpaceTerminalId } from "./levels/spaceLayout";
 import type { FunStage } from "./LevelFunModels";
@@ -722,6 +723,7 @@ export class GameEngine {
     this.qualityLevel = settings.quality === "auto" ? detectQualityLevel() : settings.quality;
     this.quality = getQualityProfile(this.qualityLevel);
     setCreatureAssetQuality(this.qualityLevel);
+    setPbrQuality(this.quality);
     setCreatureMaterialQuality(this.qualityLevel);
     this.adaptiveEnabled = settings.adaptiveResolution !== false;
     this.adaptive = new AdaptiveResolution(60, 0.5);
@@ -773,6 +775,8 @@ export class GameEngine {
     }
 
     this.roomEnv = new RoomEnvironment(this.renderer);
+    // What refracts is blurred by the VHS pass anyway: half resolution is enough.
+    this.renderer.transmissionResolutionScale = 0.5;
 
     // Empty previous renderer if any
     this.container.innerHTML = "";
@@ -1403,6 +1407,7 @@ export class GameEngine {
     this.qualityLevel = level;
     this.quality = getQualityProfile(level);
     setCreatureAssetQuality(level);
+    setPbrQuality(this.quality);
     setCreatureMaterialQuality(level);
     this.adaptive.reset();
     this.renderScale = 1;
@@ -1932,7 +1937,7 @@ export class GameEngine {
       if (embodied && this.level !== 0 && this.map && (this.map.exitGridX !== 0 || this.map.exitGridZ !== 0)) {
         const pgX = Math.floor(this.player.position.x / this.map.cellSize);
         const pgZ = Math.floor(this.player.position.z / this.map.cellSize);
-        if (pgX === this.map.exitGridX && pgZ === this.map.exitGridZ && (this.level !== ELECTRICAL_ROOM_LEVEL || this.map.level3GateOpen) && (this.level !== ABANDONED_OFFICE_LEVEL || this.level4DoorOpen) && (this.level !== POOLROOMS_LEVEL || this.map.poolExitOpen) && (this.level !== FUN_LEVEL || this.funDirector?.exitOpen)) {
+        if (pgX === this.map.exitGridX && pgZ === this.map.exitGridZ && (this.level !== ELECTRICAL_ROOM_LEVEL || this.map.level3GateOpen) && (this.level !== ABANDONED_OFFICE_LEVEL || this.level4DoorOpen) && (this.level !== POOLROOMS_LEVEL || this.map.poolExitOpen) && (this.level !== FUN_LEVEL || this.funDirector?.exitOpen) && (this.level !== DEEP_LEVEL || this.map.deepDoorOpen)) {
           this.audio.playGlitchNoclipSound();
           this.onEscapeTrigger?.();
         }
@@ -2229,16 +2234,15 @@ export class GameEngine {
    * set the ambient light, which is re-assigned each frame (never compounded).
    */
   private applyRoomEnvironment() {
-    // Open-air / sky-lit levels light themselves (sun, hemisphere, day cycle).
-    const outdoors = this.level === LOBBY_LEVEL || this.level === SPACE_LEVEL || this.level === OLD_TOWN_LEVEL;
-    if (outdoors || !this.roomEnv) {
+    if (!this.quality.environment || !this.roomEnv) {
       this.scene.environment = null;
       return;
     }
+    const outdoors = this.level === LOBBY_LEVEL || this.level === OLD_TOWN_LEVEL;
     // Level G's alarm pulses the ambient red: keep it all on the coloured light.
     const share = this.level === LEVEL_G && this.levelGAlarm ? 0 : AMBIENT_ENV_SHARE;
     // Kept assigned even at zero share, so toggling never recompiles shaders.
-    if (share > 0 || !this.scene.environment) this.scene.environment = this.roomEnv.textureFor(this.ambientLight.color.getHex());
+    if (share > 0 || !this.scene.environment) this.scene.environment = this.roomEnv.textureFor(this.ambientLight.color.getHex(), outdoors);
     const total = this.ambientLight.intensity;
     this.ambientLight.intensity = total * (1 - share);
     // An AmbientLight's diffuse is albedo * I / PI; image light's is albedo * radiance * intensity.
@@ -4544,7 +4548,6 @@ export class GameEngine {
       authority: () => this.isWorldAuthority,
       entities: () => this.entities,
       send: (action: DeepAction, index?: number) => this.sendToServer({ type: "deep_action", level: DEEP_LEVEL, action, index }),
-      escape: () => this.onEscapeTrigger?.(),
       shake: (amount) => { this.deepShake = Math.max(this.deepShake, amount); },
     });
     this.deepDirector = director;
@@ -4563,10 +4566,13 @@ export class GameEngine {
   }
 
   /** The room's shared Levels 7 & 8 state (deep_state from the server). */
-  public applyDeepState(msg: { level?: unknown; ladder?: unknown; valves?: unknown; sumpOpen?: unknown; radio?: unknown; elapsed?: unknown; lure?: unknown }) {
+  public applyDeepState(msg: { level?: unknown; key?: unknown; chimes?: unknown; doorOpen?: unknown; ladder?: unknown; valves?: unknown; sumpOpen?: unknown; radio?: unknown; elapsed?: unknown; lure?: unknown }) {
     if (!this.deepDirector || msg.level !== DEEP_LEVEL) return;
     const valves = Array.isArray(msg.valves) ? msg.valves.filter((v): v is number => Number.isInteger(v) && v >= 0 && v < 3) : [];
     const state: DeepState = {
+      key: msg.key === true,
+      chimes: typeof msg.chimes === "number" && Number.isInteger(msg.chimes) ? Math.max(0, Math.min(4, msg.chimes)) : 0,
+      doorOpen: msg.doorOpen === true,
       ladder: msg.ladder === true,
       valves,
       sumpOpen: msg.sumpOpen === true,
@@ -6061,6 +6067,7 @@ export class GameEngine {
     this.scene.environment = null;
     this.roomEnv?.dispose();
     this.roomEnv = null;
+    disposePbr();
     this.flashlightCookie?.dispose();
     this.flashlightCookie = null;
     this.teardownHotel();

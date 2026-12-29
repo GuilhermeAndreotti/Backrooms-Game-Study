@@ -25,12 +25,17 @@ export class DeepWorld {
   private readonly owned: (THREE.Material | THREE.Texture | THREE.BufferGeometry)[] = [];
   private readonly ocean: OceanParts;
   private readonly caves: CaveParts;
+  /** The room's seed (which house holds the key, the instruments' order). */
+  readonly seed: number;
   private gateOpen = 0;
   private gateWant = false;
+  private doorOpen = 0;
+  private doorWant = false;
   private readonly instrumentFlash: number[];
   private clock = 0;
 
   constructor(env: DeepBuildEnv) {
+    this.seed = env.seed;
     const kit: DeepKit = {
       batch: new Batch(),
       root: this.root,
@@ -54,7 +59,16 @@ export class DeepWorld {
     this.ocean.ladderCoil.visible = !down;
   }
 
-  setSumpOpen(open: boolean) { this.gateWant = open; }
+  setSumpOpen(open: boolean) {
+    this.gateWant = open;
+    this.ocean.padlock.visible = !open;
+  }
+
+  /** The key has been taken from its table. */
+  setKeyTaken(taken: boolean) { this.ocean.key.visible = !taken; }
+
+  /** The door at the road's end swings open. */
+  setDoorOpen(open: boolean) { this.doorWant = open; }
 
   setValves(turned: ReadonlySet<number>) {
     this.ocean.valveLamps.forEach((lamp, i) => lamp.color.setHex(turned.has(i) ? 0x3dff8a : 0xff3a22));
@@ -91,6 +105,13 @@ export class DeepWorld {
       this.gateOpen = Math.max(0, Math.min(1, this.gateOpen + Math.sign(want - this.gateOpen) * delta * 0.5));
       this.ocean.gate.position.y = SUMP.floor + this.gateOpen * (SUMP.roof - SUMP.floor - 0.2);
     }
+    const door = this.doorWant ? 1 : 0;
+    if (this.doorOpen !== door) {
+      this.doorOpen = Math.max(0, Math.min(1, this.doorOpen + Math.sign(door - this.doorOpen) * delta * 0.6));
+      this.caves.door.rotation.y = -this.doorOpen * 1.7 * (1 - 0.5 * (1 - this.doorOpen)); // swings in, slowing
+    }
+    // The key turns slowly on its table, glinting.
+    if (this.ocean.key.visible) this.ocean.key.rotation.y += delta * 0.6;
     for (const g of this.caves.guides) {
       const t = this.clock * 0.5 + g.phase;
       g.sprite.position.set(g.baseX + Math.sin(t) * (g.lure ? 2.2 : 1.2), g.y + Math.sin(t * 1.7) * 0.25, g.baseZ + Math.cos(t * 0.8) * (g.lure ? 1.6 : 0.8));

@@ -16,6 +16,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "../pbr/material";
 import type { DecorKit } from "../LevelDecor";
 import type { DynamicLightSource } from "../LightPool";
 import { t } from "../../i18n";
@@ -399,7 +400,7 @@ export class PoolWorld {
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     this.kit.track(tex);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.9, depthWrite: false });
+    const mat = pbr("paint", new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.9, depthWrite: false }), { world: true });
     const sign = new THREE.Mesh(this.kit.geo("pw_sign", () => new THREE.PlaneGeometry(3.2, 1)), mat);
     const [dx, dz] = side === "N" ? [0, -1] : side === "S" ? [0, 1] : side === "W" ? [-1, 0] : [1, 0];
     sign.position.set(x + dx * (CELL / 2 - 0.02), floor + 1.9, z + dz * (CELL / 2 - 0.02));
@@ -453,7 +454,7 @@ export class PoolWorld {
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     this.kit.track(tex);
-    const plate = new THREE.Mesh(this.kit.geo("pw_lane_plate", () => new THREE.PlaneGeometry(0.5, 0.5)), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 }));
+    const plate = new THREE.Mesh(this.kit.geo("pw_lane_plate", () => new THREE.PlaneGeometry(0.5, 0.5)), pbr("plastic", new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 })));
     plate.position.set(x + CELL / 2 + 0.01, top - 0.35, z);
     plate.rotation.y = Math.PI / 2;
     group.add(plate);

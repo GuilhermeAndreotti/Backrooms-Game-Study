@@ -4,6 +4,7 @@
  */
 
 import * as THREE from "three";
+import { redress } from "./pbr/material";
 
 /**
  * World-space weathering and contact occlusion for the maze's shared
@@ -260,4 +261,5 @@ export function applySurfaceWeathering(material: THREE.MeshStandardMaterial, opt
   };
   material.customProgramCacheKey = () => `weathering:${kindDefine}:${grid ? 1 : 0}:${lite ? 1 : 0}`;
   material.needsUpdate = true;
+  redress(material); // the PBR detail wraps whatever patch is current
 }
