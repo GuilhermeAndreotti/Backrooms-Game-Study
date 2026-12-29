@@ -66,6 +66,7 @@ import { ANIMATION_CELLS, KING_THRONE, townRelocationCells } from "./levels/town
 import { MOB_DEFS } from "./mobs/registry";
 import { preloadCreatureAssets, releaseCreatureAsset, setCreatureAssetQuality } from "./mobs/creatureAssets";
 import { setCreatureMaterialQuality } from "./mobs/creatureMaterials";
+import { disposePbr, setPbrQuality } from "./pbr/material";
 import { createSmiler, animateSmiler, disposeSmilerAssets } from "./mobs/smiler";
 import type { SpaceConsoleId, SpaceTarget, SpaceTerminalId } from "./levels/spaceLayout";
 import type { FunStage } from "./LevelFunModels";
@@ -722,6 +723,7 @@ export class GameEngine {
     this.qualityLevel = settings.quality === "auto" ? detectQualityLevel() : settings.quality;
     this.quality = getQualityProfile(this.qualityLevel);
     setCreatureAssetQuality(this.qualityLevel);
+    setPbrQuality(this.quality);
     setCreatureMaterialQuality(this.qualityLevel);
     this.adaptiveEnabled = settings.adaptiveResolution !== false;
     this.adaptive = new AdaptiveResolution(60, 0.5);
@@ -773,6 +775,8 @@ export class GameEngine {
     }
 
     this.roomEnv = new RoomEnvironment(this.renderer);
+    // What refracts is blurred by the VHS pass anyway: half resolution is enough.
+    this.renderer.transmissionResolutionScale = 0.5;
 
     // Empty previous renderer if any
     this.container.innerHTML = "";
@@ -1403,6 +1407,7 @@ export class GameEngine {
     this.qualityLevel = level;
     this.quality = getQualityProfile(level);
     setCreatureAssetQuality(level);
+    setPbrQuality(this.quality);
     setCreatureMaterialQuality(level);
     this.adaptive.reset();
     this.renderScale = 1;
@@ -2229,16 +2234,15 @@ export class GameEngine {
    * set the ambient light, which is re-assigned each frame (never compounded).
    */
   private applyRoomEnvironment() {
-    // Open-air / sky-lit levels light themselves (sun, hemisphere, day cycle).
-    const outdoors = this.level === LOBBY_LEVEL || this.level === SPACE_LEVEL || this.level === OLD_TOWN_LEVEL;
-    if (outdoors || !this.roomEnv) {
+    if (!this.quality.environment || !this.roomEnv) {
       this.scene.environment = null;
       return;
     }
+    const outdoors = this.level === LOBBY_LEVEL || this.level === OLD_TOWN_LEVEL;
     // Level G's alarm pulses the ambient red: keep it all on the coloured light.
     const share = this.level === LEVEL_G && this.levelGAlarm ? 0 : AMBIENT_ENV_SHARE;
     // Kept assigned even at zero share, so toggling never recompiles shaders.
-    if (share > 0 || !this.scene.environment) this.scene.environment = this.roomEnv.textureFor(this.ambientLight.color.getHex());
+    if (share > 0 || !this.scene.environment) this.scene.environment = this.roomEnv.textureFor(this.ambientLight.color.getHex(), outdoors);
     const total = this.ambientLight.intensity;
     this.ambientLight.intensity = total * (1 - share);
     // An AmbientLight's diffuse is albedo * I / PI; image light's is albedo * radiance * intensity.
@@ -6063,6 +6067,7 @@ export class GameEngine {
     this.scene.environment = null;
     this.roomEnv?.dispose();
     this.roomEnv = null;
+    disposePbr();
     this.flashlightCookie?.dispose();
     this.flashlightCookie = null;
     this.teardownHotel();

@@ -13,6 +13,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "../pbr/material";
 import { t } from "../../i18n";
 import type { Trace } from "../../shared/traces";
 
@@ -40,9 +41,9 @@ function assets() {
   }
   if (!sharedMat) {
     sharedMat = {
-      bag: new THREE.MeshStandardMaterial({ color: 0x8a7425, roughness: 0.9 }),
-      strap: new THREE.MeshStandardMaterial({ color: 0x2b2620, roughness: 0.8 }),
-      torch: new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.4, metalness: 0.6 }),
+      bag: pbr("fabric", pbr("leather", pbr("darkMetal", new THREE.MeshStandardMaterial({ color: 0x8a7425, roughness: 0.9 })))),
+      strap: pbr("leather", new THREE.MeshStandardMaterial({ color: 0x2b2620, roughness: 0.8 })),
+      torch: pbr("darkMetal", new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.4, metalness: 0.6 })),
     };
   }
   return { geo: sharedGeo, mat: sharedMat };

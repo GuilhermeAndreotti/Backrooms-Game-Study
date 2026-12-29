@@ -43,10 +43,13 @@ export class RoomEnvironment {
    * The environment texture for this ambient tint (an sRGB hex, as levels
    * author it). Rebuilt only when the tint changes.
    */
-  public textureFor(tint: number): THREE.Texture {
-    if (this.target && tint === this.key) return this.target.texture;
+  public textureFor(tint: number, sky = false): THREE.Texture {
+    // A day cycle drifts the tint every frame: rebuild only on visible steps.
+    if (sky) tint &= 0xf0f0f0;
+    const key = sky ? -2 - tint : tint;
+    if (this.target && key === this.key) return this.target.texture;
     this.target?.dispose();
-    const room = buildRoom(tint);
+    const room = sky ? buildSky(tint) : buildRoom(tint);
     this.target = this.pmrem.fromScene(room, 0.02, 0.1, 50, { size: 64 });
     // Only the baked texture is kept: the room itself is thrown away.
     room.traverse((o) => {
@@ -54,7 +57,7 @@ export class RoomEnvironment {
       o.geometry.dispose();
       (Array.isArray(o.material) ? o.material : [o.material]).forEach((m: THREE.Material) => m.dispose());
     });
-    this.key = tint;
+    this.key = key;
     return this.target.texture;
   }
 
@@ -63,6 +66,29 @@ export class RoomEnvironment {
     this.target = null;
     this.pmrem.dispose();
   }
+}
+
+/**
+ * The open-air levels' surroundings: brighter towards the horizon, blue
+ * overhead, dim ground, no hard sun (the directional light is the sun). Same
+ * average radiance as the room, so the hand-over keeps the level's brightness.
+ */
+function buildSky(tint: number): THREE.Scene {
+  const scene = new THREE.Scene();
+  const base = new THREE.Color(tint);
+  const geo = new THREE.SphereGeometry(20, 24, 24);
+  const pos = geo.getAttribute("position");
+  const colors = new Float32Array(pos.count * 3);
+  const zenith = new THREE.Color(0.62, 0.85, 1.35), horizon = new THREE.Color(1.5, 1.5, 1.5), ground = new THREE.Color(0.42, 0.45, 0.32);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 20;
+    c.copy(horizon).lerp(y > 0 ? zenith : ground, y > 0 ? Math.sqrt(y) : Math.min(1, -y * 8)).multiply(base);
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  return scene;
 }
 
 function buildRoom(tint: number): THREE.Scene {

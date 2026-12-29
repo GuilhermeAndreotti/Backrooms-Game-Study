@@ -20,6 +20,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "../pbr/material";
 import type { DecorKit } from "../LevelDecor";
 import type { DynamicLightSource } from "../LightPool";
 import type { LightFixture } from "../ProceduralMap";
@@ -177,12 +178,12 @@ export class FunWorld {
       c.repeat.set(2, 2);
       this.carpetTex.push(c);
     }
-    this.wall = new THREE.MeshStandardMaterial({ map: this.wallTex[0], roughness: 0.92 });
-    this.carpet = new THREE.MeshStandardMaterial({ map: this.carpetTex[0], roughness: 1 });
+    this.wall = pbr("wallpaper", new THREE.MeshStandardMaterial({ map: this.wallTex[0], roughness: 0.92 }), { world: true });
+    this.carpet = pbr("carpet", new THREE.MeshStandardMaterial({ map: this.carpetTex[0], roughness: 1 }), { world: true });
     const ceilingMap = M.funCeilingMaterial(this.kit).map!;
     ceilingMap.repeat.set(2, 2);
-    this.ceiling = new THREE.MeshStandardMaterial({ map: ceilingMap, roughness: 0.95 });
-    this.baseboard = new THREE.MeshStandardMaterial({ color: 0xd7c98f, roughness: 0.8 });
+    this.ceiling = pbr("plaster", new THREE.MeshStandardMaterial({ map: ceilingMap, roughness: 0.95 }), { world: true });
+    this.baseboard = pbr("wood", new THREE.MeshStandardMaterial({ color: 0xd7c98f, roughness: 0.8 }), { world: true });
     for (const theme of FUN_THEMES) {
       const texes = ([0, 1, 2] as const).map((stage) => {
         const tex = M.funWallMaterial(this.kit, stage, theme).map!;
@@ -190,7 +191,7 @@ export class FunWorld {
         return tex;
       });
       this.themeTex.set(theme, texes);
-      this.themeWall.set(theme, new THREE.MeshStandardMaterial({ map: texes[0], roughness: 0.92 }));
+      this.themeWall.set(theme, pbr("wallpaper", new THREE.MeshStandardMaterial({ map: texes[0], roughness: 0.92 }), { world: true }));
     }
 
     const specs: PropSpec[] = [];

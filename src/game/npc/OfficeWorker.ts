@@ -9,6 +9,8 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "../pbr/material";
+import type { SurfaceId } from "../pbr/surfaces";
 import { animateBiped, rot, rx } from "../mobs/anim";
 import { MobAnimCtx, MobJoints, NO_SCRIPTED_POSE } from "../mobs/types";
 
@@ -121,8 +123,8 @@ export class OfficeWorker {
   // Model
   // -------------------------------------------------------------------------
 
-  private mat(color: number, roughness = 0.8): THREE.MeshStandardMaterial {
-    const m = new THREE.MeshStandardMaterial({ color, roughness });
+  private mat(color: number, roughness = 0.8, surface: SurfaceId = "fabric"): THREE.MeshStandardMaterial {
+    const m = pbr(surface, new THREE.MeshStandardMaterial({ color, roughness }));
     this.materials.push(m);
     return m;
   }
@@ -151,10 +153,10 @@ export class OfficeWorker {
     const suit = this.mat(programmer ? 0x2b3440 : look.suit, 0.75); // programmers: jeans
     const shirt = programmer ? this.tee() : this.mat(look.shirt, 0.85);
     const tieMat = this.mat(look.tie, 0.6);
-    const skin = this.mat(0xb98268, 0.9);
-    const hair = this.mat(look.hair, 0.95);
-    const shoe = this.mat(0x141414, 0.5);
-    const badge = this.mat(0xf1f1ea, 0.4);
+    const skin = this.mat(0xb98268, 0.65, "skin");
+    const hair = this.mat(look.hair, 0.95, "hair");
+    const shoe = this.mat(0x141414, 0.5, "leather");
+    const badge = this.mat(0xf1f1ea, 0.4, "glossPlastic");
     const jacket = look.jacket && !programmer;
     const torsoMat = jacket ? suit : shirt;
     this.group.add(this.body);
@@ -202,17 +204,17 @@ export class OfficeWorker {
     skull.scale.set(0.9, 1.08, 0.95);
     const cap = this.mesh(new THREE.SphereGeometry(0.155, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), hair, 0, 0.23, -0.015, head);
     cap.scale.set(0.95, 1.0, 1.0);
-    const eyeMat = this.mat(0x1a1410, 0.5);
+    const eyeMat = this.mat(0x1a1410, 0.5, "eye");
     const eyeGeo = new THREE.SphereGeometry(0.016, 6, 6);
     this.mesh(eyeGeo, eyeMat, -0.05, 0.22, 0.13, head);
     this.mesh(eyeGeo, eyeMat, 0.05, 0.22, 0.13, head);
     const jaw = this.joint("jaw", 0, 0.14, 0.1, head);
-    this.mesh(new THREE.BoxGeometry(0.07, 0.015, 0.02), this.mat(0x5a2a22, 0.9), 0, 0, 0.035, jaw);
+    this.mesh(new THREE.BoxGeometry(0.07, 0.015, 0.02), this.mat(0x5a2a22, 0.9, "skin"), 0, 0, 0.035, jaw);
   }
 
   /** The programmers' orange T-shirt; a touch emissive so it still reads in the dim office. */
   private tee(): THREE.MeshStandardMaterial {
-    const m = new THREE.MeshStandardMaterial({ color: PROGRAMMER_TEE, roughness: 0.9, emissive: PROGRAMMER_TEE, emissiveIntensity: 0.18 });
+    const m = pbr("fabric", new THREE.MeshStandardMaterial({ color: PROGRAMMER_TEE, roughness: 0.9, emissive: PROGRAMMER_TEE, emissiveIntensity: 0.18 }));
     this.materials.push(m);
     return m;
   }
@@ -229,7 +231,7 @@ export class OfficeWorker {
     }
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.MeshStandardMaterial({ map, roughness: 0.9, emissive: PROGRAMMER_TEE, emissiveIntensity: 0.12 });
+    const m = pbr("fabric", new THREE.MeshStandardMaterial({ map, roughness: 0.9, emissive: PROGRAMMER_TEE, emissiveIntensity: 0.12 }));
     this.textures.push(map);
     this.materials.push(m);
     return m;

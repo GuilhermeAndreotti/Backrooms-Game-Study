@@ -7,13 +7,14 @@ import { NO_SCRIPTED_POSE } from "../game/mobs/types";
 import { updateCreatureAsset, releaseCreatureAsset, setCreatureAssetQuality } from "../game/mobs/creatureAssets";
 import { setCreatureMaterialQuality } from "../game/mobs/creatureMaterials";
 import { animateSmiler, createSmiler } from "../game/mobs/smiler";
-import type { QualityLevel } from "../game/Quality";
+import { setPbrQuality } from "../game/pbr/material";
+import { getQualityProfile, type QualityLevel } from "../game/Quality";
 
 const style = document.createElement("style");
 style.textContent = `body{margin:0;background:#111;font:14px system-ui;color:#ddd}canvas{display:block}aside{position:absolute;left:18px;top:18px;padding:18px;background:#141619ed;border:1px solid #40444a;border-radius:10px;max-width:250px}h1{font-size:18px;margin:0 0 14px}label{display:block;margin:12px 0}select{display:block;margin-top:5px;width:100%;background:#25282e;color:#eee;border:1px solid #555;padding:7px}p{font-size:12px;color:#aaa;line-height:1.5}output{display:block;font:12px monospace;white-space:pre-line;color:#b8d5c1}`;
 document.head.append(style);
 const panel = document.createElement("aside");
-panel.innerHTML = `<h1>Entidades / materiais</h1><label>Entidade<select id="creature"></select></label><label>Estado<select id="pose"><option value="idle">Repouso</option><option value="walk">Andando</option><option value="run">Perseguição</option><option value="1">Pose especial 1</option><option value="2">Pose especial 2</option><option value="3">Pose especial 3</option></select></label><label>Qualidade<select id="quality"><option>high</option><option>medium</option><option>low</option></select></label><label>Iluminação<select id="light"><option value="studio">Inspeção neutra</option><option value="flashlight">Lanterna / escuro</option></select></label><p>Arraste para orbitar; roda para aproximar. Inspecione o GLB, as articulações e os três níveis de detalhe.</p><output id="metrics"></output>`;
+panel.innerHTML = `<h1>Entidades / materiais</h1><label>Entidade<select id="creature"></select></label><label>Estado<select id="pose"><option value="idle">Repouso</option><option value="walk">Andando</option><option value="run">Perseguição</option><option value="1">Pose especial 1</option><option value="2">Pose especial 2</option><option value="3">Pose especial 3</option></select></label><label>Qualidade<select id="quality"><option>high</option><option>ultra</option><option>medium</option><option>low</option><option>minimal</option></select></label><label>Iluminação<select id="light"><option value="studio">Inspeção neutra</option><option value="flashlight">Lanterna / escuro</option></select></label><p>Arraste para orbitar; roda para aproximar. Inspecione o GLB, as articulações e os três níveis de detalhe.</p><output id="metrics"></output>`;
 document.body.append(panel);
 const select = document.querySelector<HTMLSelectElement>("#creature")!;
 for (const type of [...Object.values(EntityType), "SMILER"]) { const option = new Option(type, type); select.add(option); }
@@ -50,7 +51,7 @@ function show() {
 }
 select.value = new URLSearchParams(location.search).get("mob") || "HOUND";
 select.addEventListener("change", show); show();
-const setQuality = () => { setCreatureAssetQuality(quality.value as QualityLevel); setCreatureMaterialQuality(quality.value as QualityLevel); };
+const setQuality = () => { setPbrQuality(getQualityProfile(quality.value as QualityLevel)); setCreatureAssetQuality(quality.value as QualityLevel); setCreatureMaterialQuality(quality.value as QualityLevel); };
 quality.addEventListener("change", setQuality); setQuality();
 window.addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 let previousTime = performance.now();

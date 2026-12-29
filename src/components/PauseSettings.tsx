@@ -42,8 +42,8 @@ export const PauseSettings: React.FC<PauseSettingsProps> = ({ settings, onUpdate
 
         <div>
           <div className="text-[10px] text-[#a28e3b] mb-1 uppercase tracking-wider">{t("menu.graphics")}</div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {(["auto", "low", "medium", "high"] as const).map((q) => (
+          <div className="grid grid-cols-3 gap-1.5">
+            {(["auto", "minimal", "low", "medium", "high", "ultra"] as const).map((q) => (
               <button
                 key={q}
                 type="button"

@@ -29,6 +29,7 @@
  */
 
 import * as THREE from "three";
+import { pbr } from "./pbr/material";
 import { Parts } from "./mobs/anatomy";
 import { sculptedHead } from "./mobs/sculpt";
 import { FACE_SIZE, drawFace, faceImageUrl, hasFace } from "../utils/face";
@@ -395,28 +396,28 @@ export function buildHazmatSuit(group: THREE.Group, opts: { name: string; suitCo
 
   // --- Materials (all per avatar) -------------------------------------------
   const suitTex = suitTexture();
-  const suitMat = new THREE.MeshStandardMaterial({
+  const suitMat = pbr("rubber", new THREE.MeshStandardMaterial({
     color: new THREE.Color(opts.suitColor || "#deb81d"), map: suitTex, bumpMap: suitTex, bumpScale: 1.4,
     roughness: 0.72, metalness: 0, vertexColors: true,
-  });
+  }));
   const hoodMat = suitMat.clone();
   hoodMat.side = THREE.DoubleSide;
-  const linerMat = new THREE.MeshStandardMaterial({ color: 0x141312, roughness: 1, side: THREE.BackSide });
+  const linerMat = pbr("fabric", new THREE.MeshStandardMaterial({ color: 0x141312, roughness: 1, side: THREE.BackSide }));
   const rubberTex = rubberTexture();
-  const rubberMat = new THREE.MeshStandardMaterial({ map: rubberTex, bumpMap: rubberTex, bumpScale: 1.2, roughness: 0.55, metalness: 0 });
+  const rubberMat = pbr("rubber", new THREE.MeshStandardMaterial({ map: rubberTex, bumpMap: rubberTex, bumpScale: 1.2, roughness: 0.55, metalness: 0 }));
   const tapeTex = tapeTexture();
-  const tapeMat = new THREE.MeshStandardMaterial({ map: tapeTex, bumpMap: tapeTex, bumpScale: 1, roughness: 0.42, metalness: 0.35 });
-  const webbingMat = new THREE.MeshStandardMaterial({ color: 0x2e2f2a, roughness: 0.9 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x9a9a94, roughness: 0.3, metalness: 0.9 });
-  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: 0.38, metalness: 0.75 });
-  const reflectMat = new THREE.MeshStandardMaterial({ color: 0xd9dad2, roughness: 0.22, metalness: 0.55, emissive: 0x23241f });
+  const tapeMat = pbr("glossPlastic", new THREE.MeshStandardMaterial({ map: tapeTex, bumpMap: tapeTex, bumpScale: 1, roughness: 0.42, metalness: 0.35 }));
+  const webbingMat = pbr("fabric", new THREE.MeshStandardMaterial({ color: 0x2e2f2a, roughness: 0.9 }));
+  const metalMat = pbr("polishedMetal", new THREE.MeshStandardMaterial({ color: 0x9a9a94, roughness: 0.3, metalness: 0.9 }));
+  const darkMetalMat = pbr("darkMetal", new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: 0.38, metalness: 0.75 }));
+  const reflectMat = pbr("glossPlastic", new THREE.MeshStandardMaterial({ color: 0xd9dad2, roughness: 0.22, metalness: 0.55, emissive: 0x23241f }));
   const tankTex = tankTexture();
-  const tankMat = new THREE.MeshStandardMaterial({ map: tankTex, roughness: 0.5, metalness: 0.2 });
+  const tankMat = pbr("paintedMetal", new THREE.MeshStandardMaterial({ map: tankTex, roughness: 0.5, metalness: 0.2 }));
   const tapeName = nameTapeTexture(opts.name);
-  const nameMat = new THREE.MeshStandardMaterial({ map: tapeName, roughness: 0.85 });
-  const glassMat = new THREE.MeshStandardMaterial({
+  const nameMat = pbr("fabric", new THREE.MeshStandardMaterial({ map: tapeName, roughness: 0.85 }));
+  const glassMat = pbr("glass", new THREE.MeshStandardMaterial({
     color: 0x2a3438, roughness: 0.04, metalness: 0.65, transparent: true, opacity: 0.38, depthWrite: false,
-  });
+  }));
 
   // --- Rig --------------------------------------------------------------------
   const hips = new THREE.Group();
@@ -475,7 +476,7 @@ export function buildHazmatSuit(group: THREE.Group, opts: { name: string; suitCo
     pouches.box(V(Math.sin(a) * r, beltY - 0.025, Math.cos(a) * r * TORSO_Z), [0.075, 0.09, 0.045], [0, a, 0]);
     pouches.box(V(Math.sin(a) * (r + 0.004), beltY + 0.012, Math.cos(a) * (r + 0.004) * TORSO_Z), [0.08, 0.028, 0.048], [0, a, 0]);
   }
-  mesh(spine, pouches.merge(), new THREE.MeshStandardMaterial({ color: 0x4a4a36, roughness: 0.92 }));
+  mesh(spine, pouches.merge(), pbr("fabric", new THREE.MeshStandardMaterial({ color: 0x4a4a36, roughness: 0.92 })));
 
   // Hood skirt draped over the shoulders (fixed to the torso; the hood itself turns with the head).
   const skirt = lathe([[0.222, 0.36], [0.215, 0.39], [0.19, 0.43], [0.14, 0.47], [0.1, 0.5], [0.085, 0.54]], 28, 24);
@@ -630,7 +631,7 @@ export function buildHazmatSuit(group: THREE.Group, opts: { name: string; suitCo
   const imageUrl = faceImageUrl(opts.face);
   if (imageUrl || hasFace(opts.face)) {
     const plane = new THREE.PlaneGeometry(0.165, 0.165);
-    const faceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, emissive: 0xffffff, emissiveIntensity: 0.08 });
+    const faceMat = pbr("plastic", new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, emissive: 0xffffff, emissiveIntensity: 0.08 }));
     const facePlane = mesh(helmet, plane, faceMat, 0, -0.004, HOOD_R * 0.84);
     facePlane.castShadow = false;
     if (imageUrl) {
@@ -736,13 +737,13 @@ export function buildHazmatSuit(group: THREE.Group, opts: { name: string; suitCo
 /** The explorer's own face inside the hood: pale, tired, breathing through a half-mask. */
 function buildInnerFace(helmet: THREE.Group, rubberMat: THREE.Material) {
   const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xc69a83, roughness: 0.62 });
+  const skinMat = pbr("skin", new THREE.MeshStandardMaterial({ color: 0xc69a83, roughness: 0.62 }));
   const skull = mesh(helmet, sculptedHead(0.085), skinMat, 0, 0.0, 0.035);
   skull.scale.set(0.92, 1.12, 1);
   skull.castShadow = false;
-  const eyeWhite = new THREE.MeshStandardMaterial({ color: 0xd9d2c4, roughness: 0.25 });
-  const iris = new THREE.MeshStandardMaterial({ color: 0x2b2118, roughness: 0.15 });
-  const brow = new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.95 });
+  const eyeWhite = pbr("eye", new THREE.MeshStandardMaterial({ color: 0xd9d2c4, roughness: 0.25 }));
+  const iris = pbr("eye", new THREE.MeshStandardMaterial({ color: 0x2b2118, roughness: 0.15 }));
+  const brow = pbr("hair", new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.95 }));
   const eyes = new Parts(), irises = new Parts(), brows = new Parts();
   for (const s of [-1, 1]) {
     eyes.blob(V(s * 0.03, 0.018, 0.106), 0.0115, [1.15, 0.8, 0.7], [0, 0, 0], [12, 8]);
@@ -760,7 +761,7 @@ function buildInnerFace(helmet: THREE.Group, rubberMat: THREE.Material) {
   const filters = new Parts();
   for (const s of [-1, 1]) filters.limb(V(s * 0.03, -0.045, 0.115), V(s * 0.052, -0.05, 0.132), 0.017, 1, 14);
   filters.limb(V(0, -0.055, 0.14), V(0, -0.058, 0.147), 0.012, 1, 12); // exhale valve
-  mesh(helmet, filters.merge(), new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: 0.55, metalness: 0.4 })).castShadow = false;
+  mesh(helmet, filters.merge(), pbr("plastic", new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: 0.55, metalness: 0.4 }))).castShadow = false;
 }
 
 /** A thick rubber glove, fingers hanging loosely — or wrapped round the flashlight's barrel. */
@@ -801,7 +802,7 @@ function buildTorch(forearm: THREE.Group, bodyMat: THREE.Material, bezelMat: THR
     new THREE.Vector2(0.0145, -0.36), new THREE.Vector2(0.021, -0.385), new THREE.Vector2(0.023, -0.41), new THREE.Vector2(0.019, -0.412),
   ], 16);
   mesh(forearm, head, bezelMat, x, 0, 0);
-  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.019, 16), new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff2c8, emissiveIntensity: 0.9, roughness: 0.1 }));
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.019, 16), pbr("glossPlastic", new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff2c8, emissiveIntensity: 0.9, roughness: 0.1 })));
   lens.position.set(x, -0.411, 0);
   lens.rotation.x = Math.PI / 2;
   forearm.add(lens);

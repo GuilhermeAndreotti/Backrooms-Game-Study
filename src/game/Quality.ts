@@ -10,7 +10,7 @@
  * dynamic light budget, particle counts) reads its budget from here instead of
  * hardcoding values, so a single preset switch reconfigures the entire renderer.
  */
-export type QualityLevel = "low" | "medium" | "high";
+export type QualityLevel = "minimal" | "low" | "medium" | "high" | "ultra";
 
 export interface QualityProfile {
   /**
@@ -51,9 +51,39 @@ export interface QualityProfile {
   creatureLodBias: number;
   /** Sub-millimetre PBR relief strength; 0 disables relief on low-end devices. */
   creatureRelief: number;
+  /**
+   * Physically based surface detail (pbr/material.ts): 0 = material constants
+   * only, 1 = one projection, 2 = blended projections, 3 = parallax and refraction.
+   */
+  pbr: 0 | 1 | 2 | 3;
+  /** Prefiltered environment lighting (reflections). One cube lookup or two per fragment. */
+  environment: boolean;
 }
 
 const PROFILES: Record<QualityLevel, QualityProfile> = {
+  // For machines with no real GPU: every optional effect off, a small picture upscaled.
+  minimal: {
+    renderScale: 0.28,
+    maxPixelRatio: 1,
+    lightBudget: 2,
+    lightRange: 12,
+    dustParticles: 0,
+    fixtureDustParticles: 0,
+    viewDistance: 13,
+    shadows: false,
+    shadowMapSize: 256,
+    vhs: true,
+    radarFps: 8,
+    anisotropy: 1,
+    surfaceRelief: false,
+    bloom: false,
+    creatureNearDistance: 3,
+    creatureFarDistance: 10,
+    creatureLodBias: 1,
+    creatureRelief: 0,
+    pbr: 0,
+    environment: false,
+  },
   low: {
     renderScale: 0.4,
     maxPixelRatio: 1,
@@ -73,6 +103,8 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureFarDistance: 16,
     creatureLodBias: 1,
     creatureRelief: 0,
+    pbr: 0,
+    environment: true,
   },
   medium: {
     renderScale: 0.55,
@@ -93,6 +125,8 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureFarDistance: 20,
     creatureLodBias: 0,
     creatureRelief: 0.65,
+    pbr: 1,
+    environment: true,
   },
   high: {
     renderScale: 0.8,
@@ -113,6 +147,31 @@ const PROFILES: Record<QualityLevel, QualityProfile> = {
     creatureFarDistance: 24,
     creatureLodBias: 0,
     creatureRelief: 1,
+    pbr: 2,
+    environment: true,
+  },
+  // Never picked automatically: refraction draws the opaque scene a second time.
+  ultra: {
+    renderScale: 1,
+    maxPixelRatio: 2,
+    lightBudget: 8,
+    lightRange: 24,
+    dustParticles: 200,
+    fixtureDustParticles: 14,
+    viewDistance: 24,
+    shadows: true,
+    shadowMapSize: 2048,
+    vhs: true,
+    radarFps: 30,
+    anisotropy: 16,
+    surfaceRelief: true,
+    bloom: true,
+    creatureNearDistance: 9,
+    creatureFarDistance: 24,
+    creatureLodBias: 0,
+    creatureRelief: 1,
+    pbr: 3,
+    environment: true,
   },
 };
 
@@ -127,14 +186,34 @@ export function getQualityProfile(level: QualityLevel): QualityProfile {
 export function detectQualityLevel(): QualityLevel {
   if (typeof navigator === "undefined") return "medium";
 
+  // Plenty of cores says nothing about the graphics: ask what is drawing.
+  const gpu = gpuName();
+  if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) return "minimal";
+  const integrated = /intel(?!.*\barc\b)|\b(hd|uhd) graphics|radeon(\(tm\))? (vega|graphics)|mali|adreno|powervr/i.test(gpu);
+
   const ua = navigator.userAgent || "";
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
   const cores = navigator.hardwareConcurrency || 4;
   const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4;
 
   if (isMobile || cores <= 2 || memory <= 2) return "low";
+  if (integrated) return cores <= 4 ? "low" : "medium";
   if (cores <= 4 || memory <= 4) return "medium";
   return "high";
+}
+
+/** The graphics adapter's name, or "" when the browser hides it. */
+function gpuName(): string {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (!gl) return "";
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "");
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return name;
+  } catch {
+    return "";
+  }
 }
 
 /**
