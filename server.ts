@@ -1544,6 +1544,9 @@ async function startServer() {
       if (type === "level_transition_request") {
         const p = conn.player;
         if (p.dead || p.exitReady || room.level === LOBBY_LEVEL || p.level !== room.level) return;
+        // Clients repeat the request while they stand in the exit. One still in
+        // flight when the room moves on must not count as a vote on the next level.
+        if (data.from !== undefined && data.from !== room.level) return;
         const options = exitOptions(room.level, routeOf(room));
         // "main" (or a bare request) is the level's ordinary exit, wherever the route says it leads;
         // a number must be one of this level's exits (a secret door, when the room allows them).
@@ -1782,6 +1785,8 @@ async function startServer() {
 
       if (type === "died") {
         if (conn.player.dead) return;
+        // Died on a level the room has just left: everyone was revived since.
+        if (data.level !== undefined && data.level !== conn.player.level) return;
         conn.player.dead = true;
         room.dirty.add(conn.player.id);
         const cause = sanitizeTraceCause(data.cause);

@@ -3052,7 +3052,10 @@ export class GameEngine {
     }
 
     const before = this.remoteStates.get(id);
-    this.remoteStates.set(id, update);
+    // A copy: App.tsx mutates its roster entry in place, so keeping the
+    // reference would make `before` always equal `update` below.
+    this.remoteStates.set(id, { ...update });
+    if (update.dead === false) this.remoteDead.delete(id);
     // Someone went through the exit (or came back from it): show/hide them, and
     // whoever was watching them moves on to the next explorer still playing.
     if (before && (!!before.exitReady !== !!update.exitReady || !!before.dead !== !!update.dead)) {

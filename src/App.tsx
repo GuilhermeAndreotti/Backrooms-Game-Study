@@ -1018,7 +1018,7 @@ export default function App() {
                       const online = socketRef.current?.readyState === WebSocket.OPEN;
                       if (online && !ENDING_LEVELS.includes(engine.level)) {
                         if (engine.level === FUN_LEVEL) unlockAchievement("level_fun_escaped");
-                        socketRef.current!.send(JSON.stringify({ type: "level_transition_request", exit: "main" }));
+                        socketRef.current!.send(JSON.stringify({ type: "level_transition_request", exit: "main", from: engine.level }));
                       } else if (!online && !ENDING_LEVELS.includes(engine.level)) {
                         // Disconnected: there's no group to vote with; the reconnect flow takes over.
                         return;
@@ -1075,7 +1075,7 @@ export default function App() {
                         : targetLevel === OLD_TOWN_LEVEL ? [POOLROOMS_LEVEL, SPACE_LEVEL] : [1];
                       if (!engine || !from.includes(engine.level) || engine.isWaitingForTransition) return;
                       if (socketRef.current?.readyState === WebSocket.OPEN) {
-                        socketRef.current.send(JSON.stringify({ type: "level_transition_request", level: targetLevel }));
+                        socketRef.current.send(JSON.stringify({ type: "level_transition_request", level: targetLevel, from: engine.level }));
                       }
                     },
                     onLevelGProgress: (progress) => setLevelGProgress(progress),
@@ -1096,7 +1096,7 @@ export default function App() {
                     onPlayerDeath: (cause, serverConfirmed) => {
                       setIsDead(true);
                       setSpectateName(engineRef.current?.spectateName() ?? null);
-                      if (!serverConfirmed) socketRef.current?.send(JSON.stringify({ type: "died", cause }));
+                      if (!serverConfirmed) socketRef.current?.send(JSON.stringify({ type: "died", cause, level: engineRef.current?.level }));
                     },
                     onDiaryPageCollected: () => {
                       const page: BackroomsLore = {

@@ -197,3 +197,28 @@ test("Lights Out's way out leads to Levels 7 & 8", { timeout: 10000 }, async () 
     assert.equal(Object.values(t.deepSides as Record<string, number>)[0], 7, "alone, you arrive in the ocean");
   } finally { c.ws.close(); }
 });
+
+test("a dead explorer and the survivor who takes the exit both arrive alive", { timeout: 10000 }, async () => {
+  const a = new Client(), b = new Client();
+  try {
+    for (const c of [a, b]) await new Promise<void>((resolve, reject) => { c.ws.once("open", resolve); c.ws.once("error", reject); });
+    a.send({ type: "join", create: true, requestedSeed: 42, name: "Dead one" });
+    const { code } = await a.wait("joined");
+    b.send({ type: "join", room: code, requestedSeed: 42, name: "Survivor" });
+    const survivor = (await b.wait("joined")).id;
+    a.send({ type: "start_game", level: 1 });
+    await b.wait("level_transition", m => m.level === 1);
+    a.send({ type: "died", cause: "caught", level: 1 });
+    await b.wait("player_died");
+    // Standing in the exit repeats the request every frame: the extra ones reach
+    // the server once the room is already on the next level. So may a late death.
+    for (let i = 0; i < 4; i++) b.send({ type: "level_transition_request", exit: "main", from: 1 });
+    b.send({ type: "died", cause: "caught", level: 1 });
+    await a.wait("level_transition", m => m.vote === true);
+    a.messages.length = 0;
+    await delay(400);
+    assert.deepEqual(a.messages.filter(m => ["exit_progress", "player_died", "all_dead", "level_transition"].includes(m.type)), []);
+    const seen = a.messages.filter(m => m.type === "players_snapshot").flatMap(m => m.players).filter(p => p.id === survivor);
+    assert.ok(seen.every(p => !p.dead && !p.exitReady));
+  } finally { a.ws.close(); b.ws.close(); }
+});
