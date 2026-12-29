@@ -24,7 +24,7 @@ import { EMPTY_POWER_CHESS, PowerChessGame, type PowerChessNetState } from "./sr
 
 const INITIAL_FEN = toFen(initialPosition());
 import { LOBBY_LEVEL, LEVEL_1, MAIN_LEVELS, FUN_LEVEL, SPACE_LEVEL, HOTEL_LEVEL, LEVEL_G, LIGHTS_OUT_LEVEL, OLD_TOWN_LEVEL, POOLROOMS_LEVEL, ELECTRICAL_ROOM_LEVEL, ABANDONED_OFFICE_LEVEL, ENDING_LEVELS, DEEP_LEVEL, nextMainLevel } from "./src/game/levels/constants";
-import { DEEP_CELL, INSTRUMENTS, LADDER_SPOT, RADIO_SPOT, ROOM_FLOOR, SUMP_WHEEL_CAVE, SUMP_WHEEL_SEA, VALVES, VALVE_Y } from "./src/game/levels/deepLayout";
+import { CAVE_EXIT, DEEP_CELL, HOUSES, INSTRUMENTS, LADDER_SPOT, RADIO_SPOT, ROOM_FLOOR, SHELF, SUMP_LOCK, VALVES, VALVE_Y, deepChimeOrder, deepKeyHouse } from "./src/game/levels/deepLayout";
 import { applyHotelAction, createHotelState, createHotelWorldState, parseHotelAction, type HotelState, type HotelWorldState } from "./src/shared/hotel";
 import { HOTEL_EXIT, hotelCenter } from "./src/game/levels/hotelLayout";
 import { POOL_LEVER_COUNT, POOL_ROOM_COUNT, POOL_VALVE_COUNT, POOL_VALVES_PER_ROOM, poolValveOrderForSeed } from "./src/game/poolroomsPuzzle";
@@ -259,6 +259,12 @@ interface Room {
 }
 
 interface DeepRoomState {
+  /** Someone found the sump gate's key in the drowned houses (it's the group's). */
+  key: boolean;
+  /** Instruments rung in the right order so far (see deepChimeOrder). */
+  chimes: number;
+  /** All four rung in order: the door at the 9th Road's end is open. */
+  doorOpen: boolean;
   ladder: boolean;
   valves: Set<number>;
   sumpOpen: boolean;
@@ -272,7 +278,7 @@ interface DeepRoomState {
 }
 
 function freshDeep(): DeepRoomState {
-  return { ladder: false, valves: new Set(), sumpOpen: false, radio: false, startedAt: Date.now(), lureUntil: 0, instrumentAt: 0 };
+  return { key: false, chimes: 0, doorOpen: false, ladder: false, valves: new Set(), sumpOpen: false, radio: false, startedAt: Date.now(), lureUntil: 0, instrumentAt: 0 };
 }
 
 /** How long a rung instrument keeps Tiny lured (ms). */
@@ -284,6 +290,9 @@ function deepSnapshot(room: Room) {
   return {
     type: "deep_state",
     level: DEEP_LEVEL,
+    key: d.key,
+    chimes: d.chimes,
+    doorOpen: d.doorOpen,
     ladder: d.ladder,
     valves: [...d.valves].sort((a, b) => a - b),
     sumpOpen: d.sumpOpen,
@@ -294,27 +303,22 @@ function deepSnapshot(room: Room) {
 }
 
 /**
- * Splits the explorers between the ocean (7) and the caves (8), alternating in
- * join order, so the group always arrives in both halves (alone: the ocean).
+ * Levels 7 & 8 are played in order: everyone arrives in the ocean's entrance
+ * room (7) and reaches the caves (8) through the sump once its gate is
+ * unlocked. The per-explorer side stays in the protocol (it picks the spawn).
  */
 function assignDeepSides(room: Room) {
   room.deepSides.clear();
-  let i = 0;
   room.players.forEach((p) => {
     if (p.level === LOBBY_LEVEL && room.level !== LOBBY_LEVEL) return;
-    room.deepSides.set(p.id, i++ % 2 === 0 ? 7 : 8);
+    room.deepSides.set(p.id, 7);
   });
 }
 
-/** A late arrival on Levels 7 & 8 joins the half with fewer explorers. */
+/** A late arrival on Levels 7 & 8 starts in the entrance room too. */
 function deepSideFor(room: Room, id: string): 7 | 8 {
-  const known = room.deepSides.get(id);
-  if (known) return known;
-  let seven = 0, eight = 0;
-  room.deepSides.forEach((side) => { if (side === 7) seven++; else eight++; });
-  const side: 7 | 8 = eight < seven ? 8 : 7;
-  room.deepSides.set(id, side);
-  return side;
+  room.deepSides.set(id, 7);
+  return 7;
 }
 
 /** Everyone's half, for a transition into Levels 7 & 8. */
@@ -873,7 +877,7 @@ function sweepSharedLevelState(room: Room) {
   if (!occupied.has(OLD_TOWN_LEVEL)) room.townFacts.clear();
   if (!occupied.has(LEVEL_1)) room.garageGateOpen = false;
   if (!occupied.has(ABANDONED_OFFICE_LEVEL)) room.megIds.clear();
-  if (!occupied.has(DEEP_LEVEL) && (room.deep.ladder || room.deep.sumpOpen || room.deep.radio || room.deep.valves.size)) room.deep = freshDeep();
+  if (!occupied.has(DEEP_LEVEL) && (room.deep.key || room.deep.chimes || room.deep.ladder || room.deep.sumpOpen || room.deep.radio || room.deep.valves.size)) room.deep = freshDeep();
   room.consumed.forEach((_ids, level) => { if (!occupied.has(level)) room.consumed.delete(level); });
 }
 
@@ -1547,6 +1551,8 @@ async function startServer() {
         const requested = data.exit === "main" || data.level === undefined ? main
           : typeof data.level === "number" && Number.isInteger(data.level) ? data.level : null;
         if (requested === null || !options.includes(requested)) return;
+        // Levels 7 & 8: the only way out is the door the instruments open, at the 9th Road's end.
+        if (requested === main && room.level === DEEP_LEVEL && (!room.deep.doorOpen || !nearDeepCell(p, CAVE_EXIT.gx, CAVE_EXIT.gz, 7))) return;
         if (requested === main && room.level === HOTEL_LEVEL) {
           const end = hotelCenter(HOTEL_EXIT.gx, HOTEL_EXIT.gz);
           if (!room.hotel.exitOpen || Math.hypot(p.x - end.x, p.z - end.z) > 6) return;
@@ -1718,20 +1724,30 @@ async function startServer() {
         if (action === "ladder") {
           if (!nearDeepCell(p, LADDER_SPOT.gx, LADDER_SPOT.gz, 4.5) || p.y < ROOM_FLOOR) return;
           d.ladder = true;
+        } else if (action === "key") {
+          // Only in the house that holds it (by the room's seed), down on the shelf.
+          const house = HOUSES[deepKeyHouse(room.seed)];
+          if (d.key || !nearDeepCell(p, house.gx, house.gz, 4, SHELF.floor + 1.2, 4)) return;
+          d.key = true;
         } else if (action === "valve") {
           const v = VALVES[index];
           if (!v || !nearDeepCell(p, v[0], v[1], 5.5, VALVE_Y, 4.5)) return;
           d.valves.add(index);
         } else if (action === "sump") {
-          const atSea = nearDeepCell(p, SUMP_WHEEL_SEA.gx, SUMP_WHEEL_SEA.gz, 5, SUMP_WHEEL_SEA.y + 1, 4.5);
-          const atCave = nearDeepCell(p, SUMP_WHEEL_CAVE.gx, SUMP_WHEEL_CAVE.gz, 4.5);
-          if (!atSea && !atCave) return;
+          // The gate's lock, from the sea side, with the key.
+          if (!d.key || !nearDeepCell(p, SUMP_LOCK.gx, SUMP_LOCK.gz, 5, SUMP_LOCK.y + 1, 4.5)) return;
           d.sumpOpen = true;
         } else if (action === "instrument") {
           const ins = INSTRUMENTS[index];
           if (!ins || !nearDeepCell(p, ins.gx, ins.gz, 4.5) || now - d.instrumentAt < 1500) return;
           d.instrumentAt = now;
           d.lureUntil = now + DEEP_LURE_MS;
+          // The order from the camp's note: a wrong rock starts it over (or counts as the first, if it is).
+          if (!d.doorOpen) {
+            const order = deepChimeOrder(room.seed);
+            d.chimes = index === order[d.chimes] ? d.chimes + 1 : index === order[0] ? 1 : 0;
+            if (d.chimes >= order.length) d.doorOpen = true;
+          }
           broadcastToLevel(room, DEEP_LEVEL, { type: "deep_event", level: DEEP_LEVEL, kind: "instrument", index });
         } else if (action === "radio") {
           if (!nearDeepCell(p, RADIO_SPOT.gx, RADIO_SPOT.gz, 4)) return;

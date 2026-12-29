@@ -28,14 +28,16 @@ import {
 import { NESTS } from "./deepLayout";
 
 export const LEVEL_DEFS: Record<number, LevelDefinition> = {
-  // Levels 7 & 8 (one level): Tiny keeps the upper ocean near its pipe ring,
-  // the Thing the deep; a Wrangler in the caves' rock, a spider on every nest
+  // Levels 7 & 8 (one level): one Tiny keeps the upper ocean near its pipe
+  // ring and another the drowned street (where the key is), the Thing the
+  // deep (where the sump is); a Wrangler in the caves' rock, a spider on every nest
   // of the hive, Deathmoths along Hyperspace Lane and a Wretch by the tar.
   // Their bands, leashes and lures are DeepDirector's / WanderingEntity's.
   [DEEP_LEVEL]: {
     id: DEEP_LEVEL, displayLabel: "LEVEL 7 & 8",
     spawn: { kind: "static", roster: [
       { type: EntityType.TINY, targetCell: [24, 24] },
+      { type: EntityType.TINY, targetCell: [17, 36] },
       { type: EntityType.THING, targetCell: [30, 40] },
       { type: EntityType.WRANGLER, targetCell: [79, 36] },
       ...NESTS.map(([x, z]) => ({ type: EntityType.ARACHNID, targetCell: [x, z] as [number, number] })),

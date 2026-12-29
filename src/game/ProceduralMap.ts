@@ -454,6 +454,8 @@ export class ProceduralMap {
   public deepLadderDown = false;
   /** Levels 7 & 8: the sump's gate is open (room state). */
   public deepSumpOpen = false;
+  /** Levels 7 & 8: the door at the 9th Road's end is open (room state: the instruments were rung in order). */
+  public deepDoorOpen = false;
   /** Levels 7 & 8: which half this explorer arrives in (from the server; picks the spawn). */
   public deepSide: 7 | 8 = 7;
   /** The shutter on the Poolrooms' exit landing has been rolled up (local: whoever reached it). */
@@ -2743,13 +2745,14 @@ export class ProceduralMap {
   /** Levels 7 & 8: the hand-laid plan of deepLayout.ts. Water cells are WATER_ROOM; the rest is floor. */
   private carveDeep() {
     forEachDeepCell((gx, gz, cell) => {
-      const wet = cell.kind === "sea" || cell.kind === "tunnel" || cell.kind === "pool" || cell.kind === "gallery" || cell.kind === "stairs";
+      // Anything with water over it (the platform and the houses too); the tidal cells even while drained.
+      const wet = cell.water !== null || cell.kind === "gallery" || cell.kind === "stairs";
       this.grid[gx][gz] = wet ? CellType.WATER_ROOM : cell.kind === "hive" || cell.kind === "camp" ? CellType.ROOM_LARGE : CellType.CORRIDOR;
     });
     const spawn = this.deepSide === 8 ? SPAWN_8 : SPAWN_7;
     this.spawnGridX = spawn.gx;
     this.spawnGridZ = spawn.gz;
-    // The caves' way out is an exit cell; the ocean's (the trapdoor) is the director's.
+    // The way out: the alcove behind the door at the 9th Road's end (shut until the instruments open it).
     this.exitGridX = CAVE_EXIT.gx;
     this.exitGridZ = CAVE_EXIT.gz;
   }
@@ -3653,6 +3656,8 @@ export class ProceduralMap {
         if (this.hotel?.blocksMovement(gx, gz)) return true;
         // Levels 7 & 8: the sump's gate stays shut until a wheel opens it.
         if (this.deep && !this.deepSumpOpen && gx === SUMP_GATE.gx && gz === SUMP_GATE.gz) return true;
+        // ...and the door at the road's end until the instruments are rung in order.
+        if (this.deep && !this.deepDoorOpen && gx === this.exitGridX && gz === this.exitGridZ) return true;
         // Level 94's gates likewise (the barricade, the portcullis, the King's door).
         if (this.town && this.town.isBlocked(gx, gz)) return true;
         if (this.level === 8 && !this.level3GateOpen && gx === this.level3GateX && gz === this.level3GateZ) {

@@ -1932,7 +1932,7 @@ export class GameEngine {
       if (embodied && this.level !== 0 && this.map && (this.map.exitGridX !== 0 || this.map.exitGridZ !== 0)) {
         const pgX = Math.floor(this.player.position.x / this.map.cellSize);
         const pgZ = Math.floor(this.player.position.z / this.map.cellSize);
-        if (pgX === this.map.exitGridX && pgZ === this.map.exitGridZ && (this.level !== ELECTRICAL_ROOM_LEVEL || this.map.level3GateOpen) && (this.level !== ABANDONED_OFFICE_LEVEL || this.level4DoorOpen) && (this.level !== POOLROOMS_LEVEL || this.map.poolExitOpen) && (this.level !== FUN_LEVEL || this.funDirector?.exitOpen)) {
+        if (pgX === this.map.exitGridX && pgZ === this.map.exitGridZ && (this.level !== ELECTRICAL_ROOM_LEVEL || this.map.level3GateOpen) && (this.level !== ABANDONED_OFFICE_LEVEL || this.level4DoorOpen) && (this.level !== POOLROOMS_LEVEL || this.map.poolExitOpen) && (this.level !== FUN_LEVEL || this.funDirector?.exitOpen) && (this.level !== DEEP_LEVEL || this.map.deepDoorOpen)) {
           this.audio.playGlitchNoclipSound();
           this.onEscapeTrigger?.();
         }
@@ -4544,7 +4544,6 @@ export class GameEngine {
       authority: () => this.isWorldAuthority,
       entities: () => this.entities,
       send: (action: DeepAction, index?: number) => this.sendToServer({ type: "deep_action", level: DEEP_LEVEL, action, index }),
-      escape: () => this.onEscapeTrigger?.(),
       shake: (amount) => { this.deepShake = Math.max(this.deepShake, amount); },
     });
     this.deepDirector = director;
@@ -4563,10 +4562,13 @@ export class GameEngine {
   }
 
   /** The room's shared Levels 7 & 8 state (deep_state from the server). */
-  public applyDeepState(msg: { level?: unknown; ladder?: unknown; valves?: unknown; sumpOpen?: unknown; radio?: unknown; elapsed?: unknown; lure?: unknown }) {
+  public applyDeepState(msg: { level?: unknown; key?: unknown; chimes?: unknown; doorOpen?: unknown; ladder?: unknown; valves?: unknown; sumpOpen?: unknown; radio?: unknown; elapsed?: unknown; lure?: unknown }) {
     if (!this.deepDirector || msg.level !== DEEP_LEVEL) return;
     const valves = Array.isArray(msg.valves) ? msg.valves.filter((v): v is number => Number.isInteger(v) && v >= 0 && v < 3) : [];
     const state: DeepState = {
+      key: msg.key === true,
+      chimes: typeof msg.chimes === "number" && Number.isInteger(msg.chimes) ? Math.max(0, Math.min(4, msg.chimes)) : 0,
+      doorOpen: msg.doorOpen === true,
       ladder: msg.ladder === true,
       valves,
       sumpOpen: msg.sumpOpen === true,
