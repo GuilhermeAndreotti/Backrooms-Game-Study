@@ -2397,6 +2397,7 @@ export default function App() {
           )}
           {powerChessOpen && currentLevel === LOBBY_LEVEL && (
             <PowerChessModal
+              soundVolume={settings.volumeMaster * settings.volumeSfx}
               state={powerChessState}
               myId={clientIdRef.current ?? ""}
               send={(message) => socketRef.current?.send(JSON.stringify(message))}
